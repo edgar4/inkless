@@ -1,0 +1,5 @@
+HANDOFF.md
+.git
+*.key
+/dist/
+/tmp/

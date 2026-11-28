@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/digitorus/pdf"
 	"github.com/digitorus/pdfsign/verify"
 
 	"github.com/edgar4/inkless/internal/devpki"
@@ -33,16 +34,31 @@ func TestSealSpike(t *testing.T) {
 
 	original := fixture.SyntheticPDF("Synthetic agreement for testing.", "No real parties or data.")
 	final, err := seal.Seal(context.Background(), original, seal.Options{
-		Signer: pki.Seal.Key,
-		Chain:  []*x509.Certificate{pki.Seal.Cert},
-		TSAURL: srv.URL,
-		At:     now,
+		Signer:  pki.Seal.Key,
+		Chain:   []*x509.Certificate{pki.Seal.Cert},
+		TSAURL:  srv.URL,
+		At:      now,
+		Summary: []string{"Signing summary", "Request req_x (synthetic). Signer One <signer1@example.com> signed. Ação çé (Latin-1) and ✓ (unsupported)."},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.HasPrefix(final, original) {
 		t.Fatal("final PDF does not start with the original bytes")
+	}
+
+	rdr, err := pdf.NewReader(bytes.NewReader(final), int64(len(final)))
+	if err != nil || rdr.NumPage() != 2 {
+		t.Fatalf("want 2 pages, err=%v", err)
+	}
+	if _, err := exec.LookPath("qpdf"); err == nil {
+		path := filepath.Join(t.TempDir(), "check.pdf")
+		if err := os.WriteFile(path, final, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("qpdf", "--check", path).CombinedOutput(); err != nil {
+			t.Fatalf("qpdf: %v\n%s", err, out)
+		}
 	}
 
 	roots := x509.NewCertPool()

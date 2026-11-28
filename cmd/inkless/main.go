@@ -1,4 +1,5 @@
-// Command inkless verifies Inkless evidence packages and sealed PDFs.
+// Command inkless runs the Inkless service and verifies its evidence
+// packages and sealed PDFs.
 package main
 
 import (
@@ -14,9 +15,19 @@ import (
 	"github.com/edgar4/inkless/verify"
 )
 
-const usage = `usage: inkless verify [flags] <evidence.zip | final.pdf>
+const usage = `usage:
+  inkless verify [flags] <evidence.zip | final.pdf>
+  inkless serve
+  inkless app create -name NAME [-origin URL]... [-webhook-url URL] [-color #rrggbb]
+  inkless keys dev-init -dir DIR
 
-Flags (before the file):
+serve and app create read INKLESS_DATABASE_URL. serve also reads
+INKLESS_ENV (production|development, default production), INKLESS_KEYS_DIR,
+INKLESS_ADDR (:8080), INKLESS_BASE_URL, INKLESS_SECRET (32+ bytes),
+INKLESS_TSA_URL and INKLESS_TRUST_PROXY. Until I3 adds KMS signing, serve
+runs only with INKLESS_ENV=development and dev keys from keys dev-init.
+
+verify flags (before the file):
   -root THUMBPRINT  pinned key-list root (RFC 7638 SHA-256 thumbprint, base64url)
   -keys FILE        additional signed key list, e.g. a newer keys.json (repeatable)
   -seal-ca FILE     PEM trust anchors for the seal certificate
@@ -33,15 +44,30 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] != "verify" {
+	cmd := strings.Join(args[:min(len(args), 2)], " ")
+	var err error
+	switch {
+	case len(args) > 0 && args[0] == "verify":
+		var code int
+		if code, err = runVerify(args[1:], stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "inkless: %v\n", err)
+		}
+		return code
+	case len(args) == 1 && args[0] == "serve":
+		err = runServe(stderr)
+	case cmd == "app create":
+		err = runAppCreate(args[2:], stdout, stderr)
+	case cmd == "keys dev-init":
+		err = runKeysDevInit(args[2:], stderr)
+	default:
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	code, err := runVerify(args[1:], stdout, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "inkless: %v\n", err)
+		return 1
 	}
-	return code
+	return 0
 }
 
 type multi []string

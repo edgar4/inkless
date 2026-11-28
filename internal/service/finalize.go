@@ -1,0 +1,120 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/edgar4/inkless/client"
+	"github.com/edgar4/inkless/evidence"
+	"github.com/edgar4/inkless/internal/seal"
+)
+
+// Finalize produces final.pdf (summary page and seal in one incremental
+// update) and evidence.zip for a completed request. It is safe to call
+// repeatedly and concurrently.
+func (s *Service) Finalize(ctx context.Context, id string) error {
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		var state, appName string
+		var original []byte
+		var done bool
+		err := tx.QueryRow(ctx, `SELECT r.state, a.name, d.content, EXISTS (SELECT 1 FROM artifacts x WHERE x.request_id = r.id)
+			FROM signing_requests r JOIN applications a ON a.id = r.application_id JOIN documents d ON d.id = r.document_id
+			WHERE r.id = $1 FOR UPDATE OF r SKIP LOCKED`, id).Scan(&state, &appName, &original, &done)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil || state != client.StateCompleted || done {
+			return err
+		}
+		v, err := loadView(ctx, tx, "", id)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT raw FROM events WHERE request_id=$1 ORDER BY seq`, id)
+		if err != nil {
+			return err
+		}
+		raws, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+		if err != nil {
+			return err
+		}
+		events := make([]evidence.Event, len(raws))
+		for i, raw := range raws {
+			if err := json.Unmarshal(raw, &events[i]); err != nil {
+				return err
+			}
+		}
+
+		keys, now := s.cfg.Keys, s.now()
+		s.log.Info("key use", "key", "seal", "subject", keys.SealChain[0].Subject.CommonName, "request_id", id)
+		final, err := seal.Seal(ctx, original, seal.Options{
+			Signer: keys.Seal, Chain: keys.SealChain, TSAURL: s.cfg.TSAURL, At: now,
+			Summary: summary(v, appName, events),
+		})
+		if err != nil {
+			return fmt.Errorf("seal: %w", err)
+		}
+
+		ev := &evidence.Evidence{
+			Format:      evidence.Format,
+			CreatedAt:   now,
+			Application: evidence.Application{Name: appName},
+			Request:     evidence.Request{ID: v.ID, ExternalRef: v.ExternalRef, Routing: v.Routing, Assurance: v.Assurance, ExpiresAt: v.ExpiresAt},
+			Document: evidence.Document{
+				SHA256: v.Document.SHA256, Size: v.Document.Size, Pages: v.Document.Pages,
+				OriginalRevisionLength: int64(len(original)),
+				FinalSHA256:            evidence.SHA256Hex(final), FinalSize: int64(len(final)),
+			},
+			Consent: evidence.Consent{Version: v.ConsentVersion, Text: ConsentText(v.ConsentVersion, v.Locale)},
+			Events:  events,
+		}
+		for _, sg := range v.Signers {
+			ev.Signers = append(ev.Signers, evidence.Signer{Ref: sg.Ref, Name: sg.Name, Email: sg.Email, Order: sg.Order})
+		}
+		evJSON, err := evidence.Canonical(ev)
+		if err != nil {
+			return err
+		}
+		s.log.Info("key use", "key", "evidence", "kid", keys.EvidenceKID, "request_id", id)
+		zip, err := evidence.Assemble(ctx, id, evJSON, evidence.Input{
+			Original: original, Final: final, SealChain: keys.SealChain, KeyList: keys.KeyList,
+			Signer: keys.Evidence, KeyID: keys.EvidenceKID, Timestamper: s.tsa,
+		})
+		if err != nil {
+			return fmt.Errorf("evidence: %w", err)
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO artifacts (request_id, final_pdf, evidence) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, id, final, zip)
+		return err
+	})
+}
+
+func summary(v *client.SigningRequest, appName string, events []evidence.Event) []string {
+	utc := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05 UTC") }
+	method := map[string]string{}
+	for _, e := range events {
+		if e.Type == client.EventSignerSigned {
+			var d evidence.SignedData
+			var a client.Assertion
+			if json.Unmarshal(e.Data, &d) == nil && json.Unmarshal(d.Assertion, &a) == nil {
+				method[e.Signer] = a.Method
+			}
+		}
+	}
+	lines := []string{
+		"Signing summary",
+		fmt.Sprintf("Request %s from %s, completed %s.", v.ID, appName, utc(*v.EndedAt)),
+		fmt.Sprintf("Document SHA-256 (D0): %s, %d page(s). The pages before this one are the reviewed document, byte for byte.", v.Document.SHA256, v.Document.Pages),
+		"",
+	}
+	for _, sg := range v.Signers {
+		lines = append(lines, fmt.Sprintf("%d. %s <%s> signed at %s. %s identified the signer (method: %s); Inkless verified the email address with a one-time code; consent text %s was accepted.",
+			sg.Order, sg.Name, sg.Email, utc(*sg.SignedAt), appName, method[sg.Ref], v.ConsentVersion))
+	}
+	return append(lines, "",
+		"Inkless applied the electronic seal to this file as the certificate holder. The seal proves that Inkless issued this file and its evidence package unchanged; it is not a signature created by the people listed. What links each person to their action is recorded as events in the evidence package (evidence.zip), which anyone can check offline with inkless verify.")
+}

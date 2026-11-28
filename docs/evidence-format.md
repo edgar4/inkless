@@ -14,7 +14,7 @@ The **seal** and the **evidence signature** prove that Inkless issued this `fina
 |---|---|
 | `manifest.json` | Canonical JSON: `format`, `request_id`, `files` (entry name to lowercase hex SHA-256 of that entry's bytes, for every entry except the manifest). |
 | `original.pdf` | The exact bytes signers reviewed. |
-| `final.pdf` | `original.pdf` followed by incremental updates only. v1: the seal. The signing summary page arrives in I2. |
+| `final.pdf` | `original.pdf` followed by one incremental update that appends the signing summary page and applies the seal. |
 | `evidence.json` | RFC 8785 canonical JSON, schema below. |
 | `evidence.jws` | Detached compact JWS, ES256, protected header `{"alg":"ES256","kid":...}`, over the bytes of `evidence.json`. |
 | `evidence.tsr` | DER RFC 3161 TimeStampToken (CMS SignedData) whose message imprint is SHA-256 of the bytes of `evidence.jws`. |

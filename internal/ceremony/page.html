@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="{{.T.lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{.T.title}}</title>
+<style>
+  :root { --brand: {{if .BrandColor}}{{.BrandColor}}{{else}}#1f4e79{{end}}; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1b1b1b; background: #f4f5f7; }
+  header { background: var(--brand); color: #fff; padding: 14px 16px; }
+  header small { display: block; opacity: .85; }
+  main { max-width: 860px; margin: 0 auto; padding: 16px; }
+  .card { background: #fff; border-radius: 8px; padding: 20px; margin-bottom: 16px; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .msg { border-left: 4px solid #b3261e; background: #fdecea; padding: 10px 12px; margin-bottom: 16px; }
+  button { font: inherit; padding: 10px 18px; border: 0; border-radius: 6px; background: var(--brand); color: #fff; cursor: pointer; }
+  button.secondary { background: #e3e5e8; color: #1b1b1b; }
+  input[type=text], textarea { font: inherit; padding: 8px 10px; border: 1px solid #b8bcc2; border-radius: 6px; width: 100%; max-width: 320px; }
+  textarea { max-width: 100%; }
+  iframe { width: 100%; height: 70vh; border: 1px solid #d0d3d8; border-radius: 6px; }
+  .digest { font: 12px/1.4 ui-monospace, monospace; word-break: break-all; color: #555; }
+  .consent { background: #f7f8fa; padding: 12px; border-radius: 6px; }
+  footer { color: #666; font-size: 13px; padding: 0 16px 24px; max-width: 860px; margin: 0 auto; }
+  details { margin-top: 16px; }
+</style>
+</head>
+<body>
+<header>{{if .AppName}}<small>{{.T.from}}</small><strong>{{.AppName}}</strong>{{else}}<strong>{{.T.title}}</strong>{{end}}</header>
+<main>
+{{if .Message}}<div class="msg" role="alert">{{.Message}}</div>{{end}}
+{{if .RequestID}}
+  {{if .Outcome}}
+  <div class="card">
+    <p>{{if eq .Outcome "signed"}}{{.T.done_signed}}{{else}}{{.T.done_declined}}{{end}}</p>
+    {{if .ReturnURL}}<p><a href="{{.ReturnURL}}">{{.T.continue}}</a></p>{{end}}
+  </div>
+  {{else if not .Open}}
+  <div class="card"><p>{{index .T (printf "closed_%s" .Closed)}}</p></div>
+  {{else if ne .Challenge "passed"}}
+  <div class="card">
+    <p>{{.SignerName}}</p>
+    {{if eq .Challenge "pending"}}
+      <p>{{.T.code_sent}} <strong>{{.MaskedEmail}}</strong>.</p>
+      <form method="post" action="/c/verify">
+        <input type="hidden" name="nonce" value="{{.Nonce}}">
+        <label for="code">{{.T.code_label}}</label><br>
+        <input id="code" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required autofocus>
+        <button type="submit">{{.T.code_check}}</button>
+        <small>{{.AttemptsLeft}} {{.T.attempts_left}}</small>
+      </form>
+    {{else}}
+      <p>{{.T.code_intro}} <strong>{{.MaskedEmail}}</strong>.</p>
+    {{end}}
+    {{if gt .CodeSendsLeft 0}}
+    <form method="post" action="/c/code">
+      <input type="hidden" name="nonce" value="{{.Nonce}}">
+      <p><button type="submit" {{if eq .Challenge "pending"}}class="secondary"{{end}}>{{if eq .Challenge "none"}}{{.T.code_send}}{{else}}{{.T.code_resend}}{{end}}</button></p>
+    </form>
+    {{end}}
+  </div>
+  {{else}}
+  <div class="card">
+    <h1>{{.T.review}}</h1>
+    <iframe src="/c/document.pdf" title="{{.T.review}}"></iframe>
+    <p><a href="/c/document.pdf" target="_blank" rel="noopener">{{.T.open_tab}}</a> ({{.Pages}} {{.T.pages}})</p>
+    <p class="digest">{{.T.digest}}: {{.DocumentSHA256}}</p>
+  </div>
+  <div class="card">
+    <form method="post" action="/c/sign">
+      <input type="hidden" name="nonce" value="{{.Nonce}}">
+      <input type="hidden" name="document_sha256" value="{{.DocumentSHA256}}">
+      <div class="consent">
+        <p>{{.ConsentText}}</p>
+        <label><input type="checkbox" name="consent" value="yes" required> {{.T.consent_label}}</label>
+      </div>
+      <p><button type="submit">{{.T.sign}}</button></p>
+    </form>
+    <details>
+      <summary>{{.T.decline_toggle}}</summary>
+      <form method="post" action="/c/decline">
+        <input type="hidden" name="nonce" value="{{.Nonce}}">
+        <input type="hidden" name="document_sha256" value="{{.DocumentSHA256}}">
+        <p><label for="reason">{{.T.decline_reason}}</label><br><textarea id="reason" name="reason" maxlength="1000" rows="3"></textarea></p>
+        <p><button type="submit" class="secondary">{{.T.decline}}</button></p>
+      </form>
+    </details>
+  </div>
+  {{end}}
+{{end}}
+</main>
+<footer>{{.T.powered}}</footer>
+</body>
+</html>

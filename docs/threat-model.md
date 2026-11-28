@@ -24,15 +24,15 @@ Scope: Inkless v0.1, assurance level "email-verified simple electronic signature
 
 | Threat | Mitigation | Status |
 |---|---|---|
-| Forwarded or replayed session link | One-use, 10-minute session bound to one signer. Inkless's email code to the signer's address is still required. | I2 |
-| Replayed or guessed email code | 6 digits, hashed at rest, 10-minute expiry, 5 attempts, single use, bound to the session | I2 |
-| Wrong signer (a link reaches someone else) | Session refused unless the assertion email equals the signer email. The code goes to the signer's address, not the requester's. | I2 |
+| Forwarded or replayed session link | The link opens once, within 10 minutes, and binds the ceremony to that browser by an HttpOnly cookie for 30 minutes. Inkless's email code to the signer's address is still required. | I2 (tested) |
+| Replayed or guessed email code | 6 digits, HMAC-hashed at rest with a server secret, 10-minute expiry, 5 attempts, 3 sends per session, single use, bound to the session | I2 (tested) |
+| Wrong signer (a link reaches someone else) | Session refused unless the signer is `ready`/`viewed` and the assertion email equals the signer email. The code goes to the signer's address, not the requester's. | I2 |
 | Compromised integrator forging assertions | The assertion alone cannot sign. Inkless's own email code proves control of the address. Evidence stores the assertion as received, so a forged assertion stays visible. | I2 |
-| Document substitution | Document immutable after upload with expected-digest check. Ceremony serves the stored bytes. Sign rechecks D0. Evidence and seal bind D0 and D1. | I1 (verify), I2 |
-| Race: revoke vs sign, two tabs, expiry | Single transaction with row lock and rechecks. Losers get 409. Idempotency by session nonce. | I2 |
-| Webhook spoofing and replay | Standard Webhooks HMAC, 5-minute timestamp window, dedupe by id, ignore stale `sequence`, reconcile by GET | I2 |
-| Malicious PDF (parser bugs, bombs) | In-process parsing with size and page caps, reject encrypted, recover from parser panics. The verifier caps zip entries, sizes and names. | I1 (verifier), I2 (upload) |
-| Storage leak | Encryption at rest, private by default, artifacts only via authenticated API | I2 |
+| Document substitution | Upload requires `X-Expected-SHA256`. Documents are immutable. The ceremony serves the stored bytes and posts their digest back; sign rechecks it against D0. Evidence and seal bind D0 and D1. | I1 (verify), I2 |
+| Race: revoke vs sign, two tabs, expiry | One transaction locks the session, then the request row, and rechecks state, expiry, turn, session, challenge and digest. Losers get 409 and change nothing. Retries with the same session nonce return the first result. | I2 (tested) |
+| Webhook spoofing and replay | Standard Webhooks HMAC, 5-minute timestamp window (`client.VerifyWebhook`), dedupe by id, ignore stale `sequence`, reconcile by GET. Webhook redirects are not followed. | I2 |
+| Malicious PDF (parser bugs, bombs) | In-process parsing with a 20 MiB and 200-page cap, panics recovered; encrypted, already signed and unsealable PDFs rejected at upload. The ceremony serves PDFs to the browser's own viewer with a restrictive CSP. The verifier caps zip entries, sizes and names. | I1 (verifier), I2 (upload) |
+| Storage leak | Documents, artifacts and personal data live in Postgres and are served only through the authenticated API or an active ceremony. Inkless does not encrypt columns itself: encryption at rest is the database and disk's job (I3 deployment guide). API keys and codes are stored hashed. No document or personal data in URLs. | I2 (partial) |
 | Theft of signing keys | KMS keys usable only by the service identity, with every use logged with request id. Key list with rotation and `compromised_at`. Evidence timestamped before compromise stays assessable, and later evidence fails. | I1 (verifier logic), I3 |
 | Operator tampering with evidence | Hash-chained events, JWS over canonical evidence, independent RFC 3161 timestamp over the JWS, seal over the final PDF. Changes after the timestamp are detected. | I1 |
 | Verifier misconfiguration | Trust anchors are explicit inputs. Missing anchors give `indeterminate`, never `passed`. Root pinned by thumbprint. | I1 |
@@ -57,3 +57,5 @@ The checks do **not** show that the person at the keyboard was the named person.
 - TSA compromise or misissuance.
 - Trust in pdfsign and the digitorus libraries (ADR 0001). The seal is not yet strict PAdES baseline (ADR 0002).
 - Verifiers who skip anchor configuration get `indeterminate` and may misread it.
+- Webhook secrets are stored in plain text (they are HMAC keys the service must use). A database leak exposes them; rotate after one.
+- The development mailer writes codes to the log. It must never run in production; `serve` refuses the file signer, and so dev keys, outside `INKLESS_ENV=development`.

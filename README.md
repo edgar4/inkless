@@ -12,8 +12,23 @@ Early development. Not ready for production use.
 |---|---|---|
 | I0 | Repo, ADRs, seal spike (CMS signature with RFC 3161 timestamp), draft threat model and evidence format | done |
 | I1 | `evidence/`, `verify/`, `inkless verify` CLI, synthetic fixture generator | done |
-| I2 | Service: API v1, Postgres, ceremony with email code, events and webhooks, artifacts | planned |
+| I2 | Service: API v1, Postgres, ceremony with email code, events and webhooks, artifacts, `docker compose up` | done |
 | I3 | KMS signer, production TSA, signed key list, rotation, Go client, `v0.1.0` | planned |
+
+## Run locally
+
+```bash
+docker compose up --build
+```
+
+Development only: dev keys, a built-in test TSA, and email codes written to the log. See [docs/integration.md](docs/integration.md) and [api/openapi.yaml](api/openapi.yaml).
+
+Tests that need Postgres use `INKLESS_TEST_DATABASE_URL` (a role that may create databases) or start a temporary cluster with local `initdb` and `pg_ctl`; without either they skip.
+
+```bash
+go test ./...
+go run ./examples/e2e
+```
 
 ## Verify a package
 
@@ -36,21 +51,33 @@ go run ./cmd/inkless-fixture -out /tmp/inkless-fixture
 ## Layout
 
 ```
-cmd/inkless/          CLI (verify)
+api/openapi.yaml      API v1 contract
+cmd/inkless/          serve | verify | app create | keys dev-init
 cmd/inkless-fixture/  synthetic fixture generator
+client/               Go client and webhook receiver helper
 evidence/             evidence format types, canonicalisation, key list, builder
 verify/               offline verification library
-internal/seal         PDF seal (incremental update, CMS, signature timestamp)
+internal/service      requests, ceremony logic, events, webhooks, finalisation
+internal/store        Postgres pool and migrations
+internal/httpapi      API v1 handlers
+internal/ceremony     hosted signing pages
+internal/server       HTTP handler assembly
+internal/seal         PDF seal and summary page (one incremental update)
+internal/pdf          upload checks
+internal/signer       key loading; file signer for development
 internal/tsa          RFC 3161 client
-internal/devpki       in-memory dev keys, certificates and TSA (tests only)
+internal/mail         mailer interface and dev log mailer
+internal/devpki       in-memory dev keys, certificates and TSA
 internal/fixture      synthetic PDFs and packages
+internal/testenv      in-process service, throwaway Postgres, scripted browser
+examples/e2e/         two signers, sequential, end to end
 testdata/fixture/     committed synthetic package and public trust data
-docs/                 threat model, evidence format, verification, ADRs
+docs/                 threat model, evidence format, verification, integration, ADRs
 ```
 
 ## Data policy
 
-The repository holds synthetic data only: no real documents, personal data, credentials or private keys. Dev keys are generated in memory at runtime and discarded.
+The repository holds synthetic data only: no real documents, personal data, credentials or private keys. Dev keys are generated at runtime, in memory or by `inkless keys dev-init` into a Docker volume or local directory; `*.key` is git-ignored.
 
 ## Licence
 
