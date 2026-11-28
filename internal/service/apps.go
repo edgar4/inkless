@@ -23,6 +23,8 @@ type ApplicationSettings struct {
 	AllowedOrigins []string
 }
 
+// Credentials are the secrets of an application. They are returned once and
+// stored only as hashes (API key) or for signing (webhook secret).
 type Credentials struct {
 	ApplicationID string `json:"application_id"`
 	APIKey        string `json:"api_key,omitempty"`
@@ -198,11 +200,16 @@ func (s *Service) IdempotencyBegin(ctx context.Context, app, key string, reqHash
 	return out, err
 }
 
+const idempotencyEndTimeout = 10 * time.Second
+
 // IdempotencyEnd records the response, or releases the key after a server
-// error so the client can retry.
+// error or a 409 conflict so the client can retry. It completes even if the
+// client has already gone away, so a key is never left in progress.
 func (s *Service) IdempotencyEnd(ctx context.Context, app, key string, status int, body []byte) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), idempotencyEndTimeout)
+	defer cancel()
 	return s.tx(ctx, func(x storage.Tx) error {
-		if status >= 500 {
+		if status >= 500 || status == 409 {
 			return x.DeleteIdempotency(ctx, app, key)
 		}
 		return x.CompleteIdempotency(ctx, app, key, status, body)
@@ -215,7 +222,8 @@ func (s *Service) FailedDeliveries(ctx context.Context, app string) ([]client.We
 	err := s.tx(ctx, func(x storage.Tx) error {
 		ds, err := x.FailedDeliveries(ctx, app, 100)
 		out = out[:0]
-		for _, d := range ds {
+		for i := range ds {
+			d := &ds[i]
 			out = append(out, client.WebhookDelivery{
 				EventID: d.EventID, Type: d.Type, RequestID: d.RequestID, Attempts: d.Attempts,
 				LastError: d.LastError, CreatedAt: d.CreatedAt, FailedAt: d.FailedAt,

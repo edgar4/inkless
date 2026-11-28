@@ -5,9 +5,11 @@ package ceremony
 import (
 	"crypto/hmac"
 	_ "embed"
+	"fmt"
 	"html/template"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/edgar4/inkless/internal/service"
@@ -16,10 +18,20 @@ import (
 //go:embed page.html
 var pageHTML string
 
+//go:embed style.css
+var baseCSS string
+
+const defaultBrand = "#1f4e79"
+
+const pageCSP = "default-src 'none'; style-src 'self'; frame-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+
+const formLimit = 16 << 10
+
 var page = template.Must(template.New("page").Parse(pageHTML))
 
 const cookieName = "inkless_ceremony"
 
+// Options configures the ceremony pages.
 type Options struct {
 	// Secure marks the ceremony cookie Secure (HTTPS deployments).
 	Secure bool
@@ -32,10 +44,13 @@ type ui struct {
 	opts Options
 }
 
+// Register adds the ceremony routes to mux.
 func Register(mux *http.ServeMux, s *service.Service, opts Options) {
 	u := &ui{s, opts}
-	mux.HandleFunc("GET /s/{token}", u.open)
+	mux.HandleFunc("GET /s/{token}", u.start)
+	mux.HandleFunc("POST /s/{token}", u.open)
 	mux.HandleFunc("GET /c", u.show)
+	mux.HandleFunc("GET /c/style.css", u.style)
 	mux.HandleFunc("GET /c/document.pdf", u.document)
 	mux.HandleFunc("POST /c/code", u.code)
 	mux.HandleFunc("POST /c/verify", u.verify)
@@ -43,10 +58,19 @@ func Register(mux *http.ServeMux, s *service.Service, opts Options) {
 	mux.HandleFunc("POST /c/decline", u.submit(true))
 }
 
+// ip returns the client address. Behind a trusted proxy that is the
+// right-most X-Forwarded-For entry, the hop the proxy itself added; earlier
+// entries are client-controlled.
 func (u *ui) ip(r *http.Request) string {
 	if u.opts.TrustProxy {
-		if f, _, _ := strings.Cut(r.Header.Get("X-Forwarded-For"), ","); f != "" {
-			return strings.TrimSpace(f)
+		if v := r.Header.Values("X-Forwarded-For"); len(v) > 0 {
+			last := v[len(v)-1]
+			if i := strings.LastIndexByte(last, ','); i >= 0 {
+				last = last[i+1:]
+			}
+			if ip, err := netip.ParseAddr(strings.TrimSpace(last)); err == nil {
+				return ip.String()
+			}
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -64,37 +88,57 @@ func secret(r *http.Request) string {
 	return c.Value
 }
 
-func (u *ui) open(w http.ResponseWriter, r *http.Request) {
-	sec, err := u.s.OpenSession(r.Context(), r.PathValue("token"), u.ip(r), r.UserAgent())
-	if err != nil {
-		u.fail(w, "en", err)
+func (u *ui) start(w http.ResponseWriter, r *http.Request) {
+	tok := r.PathValue("token")
+	if err := u.s.PeekLink(r.Context(), tok); err != nil {
+		u.fail(w, r, "en", err)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
+	u.render(w, http.StatusOK, view{Ceremony: &service.Ceremony{Locale: "en"}, T: texts("en"), Token: tok, LinkNonce: u.s.LinkNonce(tok)})
+}
+
+func (u *ui) open(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, formLimit)
+	tok := r.PathValue("token")
+	if !hmac.Equal([]byte(r.PostFormValue("nonce")), []byte(u.s.LinkNonce(tok))) {
+		u.fail(w, r, "en", &service.Error{Status: 403, Code: "bad_nonce"})
+		return
+	}
+	sec, err := u.s.OpenSession(r.Context(), tok, u.ip(r), r.UserAgent())
+	if err != nil {
+		u.fail(w, r, "en", err)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: Secure follows the HTTPS deployment option; HttpOnly and SameSite are set
 		Name: cookieName, Value: sec, Path: "/c", MaxAge: int(service.CeremonyTTL.Seconds()),
 		HttpOnly: true, Secure: u.opts.Secure, SameSite: http.SameSiteLaxMode,
 	})
 	http.Redirect(w, r, "/c", http.StatusSeeOther)
 }
 
+func (u *ui) style(w http.ResponseWriter, r *http.Request) {
+	brand := defaultBrand
+	if c, err := u.s.Ceremony(r.Context(), secret(r)); err == nil && c.BrandColor != "" {
+		brand = c.BrandColor
+	}
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	_, _ = fmt.Fprintf(w, ":root { --brand: %s; }\n%s", brand, baseCSS) //nolint:gosec // G705: brand is a validated #rrggbb value served as text/css
+}
+
 type view struct {
 	*service.Ceremony
 	T       map[string]string
 	Message string
+	// Token and LinkNonce are set on the page that asks before consuming a
+	// signing link.
+	Token, LinkNonce string
 }
 
 func (u *ui) show(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	c, err := u.s.Ceremony(ctx, secret(r))
+	c, err := u.s.Ceremony(r.Context(), secret(r))
 	if err != nil {
-		u.fail(w, "en", err)
+		u.fail(w, r, "en", err)
 		return
-	}
-	if c.Open && c.Challenge == "passed" && c.Outcome == "" {
-		if err := u.s.MarkViewed(ctx, secret(r), u.ip(r), r.UserAgent()); err != nil {
-			u.fail(w, c.Locale, err)
-			return
-		}
 	}
 	u.render(w, http.StatusOK, view{Ceremony: c, T: texts(c.Locale)})
 }
@@ -103,51 +147,52 @@ func (u *ui) render(w http.ResponseWriter, status int, v view) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'")
-	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", pageCSP)
 	w.WriteHeader(status)
-	_ = page.Execute(w, v)
+	_ = page.Execute(w, v) //nolint:gosec // G705: html/template escapes every field
 }
 
-func (u *ui) fail(w http.ResponseWriter, locale string, err error) {
-	e := service.AsError(err)
+func (u *ui) fail(w http.ResponseWriter, r *http.Request, locale string, err error) {
+	e := u.s.Report(r.Context(), r.Pattern, err)
 	tr := texts(locale)
-	msg := tr["msg_"+e.Code]
-	if msg == "" {
-		msg = tr["msg_error"]
+	u.render(w, e.Status, view{Ceremony: &service.Ceremony{Locale: locale}, T: tr, Message: message(tr, e)})
+}
+
+func message(tr map[string]string, e *service.Error) string {
+	if msg := tr["msg_"+e.Code]; msg != "" {
+		return msg
 	}
-	u.render(w, e.Status, view{Ceremony: &service.Ceremony{Locale: locale}, T: tr, Message: msg})
+	return tr["msg_error"]
 }
 
 func (u *ui) document(w http.ResponseWriter, r *http.Request) {
-	b, err := u.s.Document(r.Context(), secret(r))
+	b, err := u.s.Document(r.Context(), secret(r), u.ip(r), r.UserAgent())
 	if err != nil {
-		http.Error(w, http.StatusText(service.AsError(err).Status), service.AsError(err).Status)
+		e := u.s.Report(r.Context(), r.Pattern, err)
+		http.Error(w, http.StatusText(e.Status), e.Status)
 		return
 	}
 	h := w.Header()
 	h.Set("Content-Type", "application/pdf")
 	h.Set("Content-Disposition", `inline; filename="document.pdf"`)
 	h.Set("Cache-Control", "no-store")
-	h.Set("Content-Security-Policy", "frame-ancestors 'self'")
-	h.Set("X-Content-Type-Options", "nosniff")
-	_, _ = w.Write(b)
+	h.Set("Content-Security-Policy", "sandbox; default-src 'none'; frame-ancestors 'self'")
+	_, _ = w.Write(b) //nolint:gosec // G705: b is the stored PDF served as application/pdf with nosniff
 }
 
 // form loads the ceremony and checks the form nonce (CSRF protection).
-func (u *ui) form(w http.ResponseWriter, r *http.Request) (*service.Ceremony, bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+func (u *ui) form(w http.ResponseWriter, r *http.Request) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, formLimit)
 	c, err := u.s.Ceremony(r.Context(), secret(r))
 	if err != nil {
-		u.fail(w, "en", err)
-		return nil, false
+		u.fail(w, r, "en", err)
+		return false
 	}
 	if !hmac.Equal([]byte(r.PostFormValue("nonce")), []byte(c.Nonce)) {
-		u.fail(w, c.Locale, &service.Error{Status: 403, Code: "bad_nonce"})
-		return nil, false
+		u.fail(w, r, c.Locale, &service.Error{Status: 403, Code: "bad_nonce"})
+		return false
 	}
-	return c, true
+	return true
 }
 
 func (u *ui) after(w http.ResponseWriter, r *http.Request, err error) {
@@ -157,33 +202,29 @@ func (u *ui) after(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	c, cerr := u.s.Ceremony(r.Context(), secret(r))
 	if cerr != nil {
-		u.fail(w, "en", err)
+		u.fail(w, r, "en", err)
 		return
 	}
-	e, tr := service.AsError(err), texts(c.Locale)
-	msg := tr["msg_"+e.Code]
-	if msg == "" {
-		msg = tr["msg_error"]
-	}
-	u.render(w, e.Status, view{Ceremony: c, T: tr, Message: msg})
+	e, tr := u.s.Report(r.Context(), r.Pattern, err), texts(c.Locale)
+	u.render(w, e.Status, view{Ceremony: c, T: tr, Message: message(tr, e)})
 }
 
 func (u *ui) code(w http.ResponseWriter, r *http.Request) {
-	if _, ok := u.form(w, r); ok {
+	if u.form(w, r) {
 		u.after(w, r, u.s.SendCode(r.Context(), secret(r)))
 	}
 }
 
 func (u *ui) verify(w http.ResponseWriter, r *http.Request) {
-	if _, ok := u.form(w, r); ok {
+	if u.form(w, r) {
 		u.after(w, r, u.s.VerifyCode(r.Context(), secret(r), r.PostFormValue("code")))
 	}
 }
 
 func (u *ui) submit(decline bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
-		to, err := u.s.Submit(r.Context(), secret(r), service.Submission{
+		r.Body = http.MaxBytesReader(w, r.Body, formLimit)
+		err := u.s.Submit(r.Context(), secret(r), &service.Submission{
 			Nonce:          r.PostFormValue("nonce"),
 			Decline:        decline,
 			Consent:        r.PostFormValue("consent") == "yes",
@@ -196,6 +237,6 @@ func (u *ui) submit(decline bool) http.HandlerFunc {
 			u.after(w, r, err)
 			return
 		}
-		http.Redirect(w, r, to, http.StatusSeeOther)
+		http.Redirect(w, r, "/c", http.StatusSeeOther)
 	}
 }

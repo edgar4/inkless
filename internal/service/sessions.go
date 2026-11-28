@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,7 +41,7 @@ func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assert
 	}
 	compact, err := json.Marshal(assertion)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("encode assertion: %w", err)
 	}
 	tok := token()
 	out := &client.Session{}
@@ -64,6 +65,20 @@ func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assert
 		if !strings.EqualFold(strings.TrimSpace(a.Email), sg.Email) {
 			return errf(422, "assertion_email_mismatch", "assertion email does not match the signer's email")
 		}
+		lim, lerr := loadLimits(ctx, t.x, id, ref)
+		if lerr != nil {
+			return lerr
+		}
+		if lim.Fails >= maxSignerFails {
+			return errSignerLocked
+		}
+		if lim.Sessions >= maxSignerSessions {
+			return errf(429, "too_many_sessions", "no more signing sessions can be created for this signer")
+		}
+		lim.Sessions++
+		if serr := saveLimits(ctx, t.x, t.r, ref, lim); serr != nil {
+			return serr
+		}
 		out.URL = strings.TrimRight(s.cfg.BaseURL, "/") + "/s/" + tok
 		out.ExpiresAt = t.now.Add(LinkTTL)
 		return t.x.InsertSession(ctx, &storage.Session{
@@ -75,6 +90,28 @@ func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assert
 		return nil, err
 	}
 	return out, nil
+}
+
+// LinkNonce returns the form nonce that protects consuming the link token
+// tok.
+func (s *Service) LinkNonce(tok string) string { return hex.EncodeToString(s.hmac("link", tok)) }
+
+// PeekLink reports whether the link token tok can still be opened, without
+// consuming it.
+func (s *Service) PeekLink(ctx context.Context, tok string) error {
+	return s.tx(ctx, func(x storage.Tx) error {
+		ss, err := x.SessionByToken(ctx, sha(tok))
+		if errors.Is(err, storage.ErrNotFound) {
+			return errLinkInvalid
+		}
+		if err != nil {
+			return err
+		}
+		if ss.OpenedAt != nil || !s.now().Before(ss.LinkExpiresAt) {
+			return errLinkInvalid
+		}
+		return nil
+	})
 }
 
 // OpenSession consumes a session link and returns the browser secret that
@@ -124,17 +161,20 @@ func latestChallenge(ctx context.Context, x storage.Tx, sessionID string) (*stor
 
 // Ceremony is what the signing pages render.
 type Ceremony struct {
-	Nonce          string
-	AppName        string
-	BrandColor     string
-	Locale         string
-	SignerName     string
-	MaskedEmail    string
-	RequestID      string
-	SignerState    string
-	Outcome        string
-	ReturnURL      string
-	Challenge      string // none, pending, passed, locked, expired
+	Nonce       string
+	AppName     string
+	BrandColor  string
+	Locale      string
+	SignerName  string
+	MaskedEmail string
+	RequestID   string
+	SignerState string
+	// Outcome is "signed" or "declined" once the session is finished.
+	Outcome string
+	// ReturnURL is where to send the signer after the outcome.
+	ReturnURL string
+	// Challenge is none, pending, passed, locked or expired.
+	Challenge      string
 	CodeSendsLeft  int
 	AttemptsLeft   int
 	DocumentSHA256 string
@@ -147,6 +187,7 @@ type Ceremony struct {
 	Closed string
 }
 
+// Ceremony loads what the signing pages render for the browser secret.
 func (s *Service) Ceremony(ctx context.Context, secret string) (*Ceremony, error) {
 	var c *Ceremony
 	err := s.tx(ctx, func(x storage.Tx) error {
@@ -182,6 +223,10 @@ func (s *Service) Ceremony(ctx context.Context, secret string) (*Ceremony, error
 			c.ReturnURL = returnWith(ss.ReturnURL, r.ID, ss.Outcome)
 			return nil
 		}
+		lim, err := loadLimits(ctx, x, r.ID, ss.SignerRef)
+		if err != nil {
+			return err
+		}
 		now := s.now()
 		switch {
 		case !now.Before(*ss.CeremonyExpiresAt):
@@ -194,6 +239,8 @@ func (s *Service) Ceremony(ctx context.Context, secret string) (*Ceremony, error
 			c.Closed = "not_your_turn"
 		case sg.State != client.SignerReady && sg.State != client.SignerViewed:
 			c.Closed = "signer_" + sg.State
+		case lim.Fails >= maxSignerFails:
+			c.Closed = "signer_locked"
 		default:
 			c.Open = true
 		}
@@ -221,8 +268,9 @@ func (s *Service) Ceremony(ctx context.Context, secret string) (*Ceremony, error
 // SendCode emails a new 6-digit code to the signer's own address.
 func (s *Service) SendCode(ctx context.Context, secret string) error {
 	var msg mail.Message
+	var chID string
 	err := s.tx(ctx, func(x storage.Tx) error {
-		msg = mail.Message{}
+		msg, chID = mail.Message{}, ""
 		ss, err := s.session(ctx, x, secret)
 		if err != nil {
 			return err
@@ -231,32 +279,43 @@ func (s *Service) SendCode(ctx context.Context, secret string) error {
 		if err != nil {
 			return err
 		}
-		if ch, err := latestChallenge(ctx, x, ss.ID); err != nil {
+		ch, err := latestChallenge(ctx, x, ss.ID)
+		if err != nil {
 			return err
-		} else if ch != nil && ch.PassedAt != nil && ch.UsedAt == nil {
+		}
+		if ch != nil && ch.PassedAt != nil && ch.UsedAt == nil {
 			return nil
 		}
-		if ss.CodeSends >= CodeSends {
+		lim, err := loadLimits(ctx, x, r.ID, ss.SignerRef)
+		if err != nil {
+			return err
+		}
+		if ss.CodeSends >= CodeSends || lim.Sends >= maxSignerSends {
 			return errf(429, "too_many_codes", "no more codes can be sent in this session")
 		}
 		n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
 		if err != nil {
-			return err
+			return fmt.Errorf("generate code: %w", err)
 		}
-		code, chID, now := fmt.Sprintf("%06d", n), newID("chl"), s.now()
+		code, now := fmt.Sprintf("%06d", n), s.now()
+		chID = newID("chl")
 		ss.CodeSends++
-		if err := x.UpdateSession(ctx, ss); err != nil {
-			return err
+		if uerr := x.UpdateSession(ctx, ss); uerr != nil {
+			return uerr
 		}
-		if err := x.InsertChallenge(ctx, &storage.Challenge{ID: chID, SessionID: ss.ID, CodeHash: s.hmac("code", chID, code), CreatedAt: now, ExpiresAt: now.Add(CodeTTL)}); err != nil {
-			return err
+		if ierr := x.InsertChallenge(ctx, &storage.Challenge{ID: chID, SessionID: ss.ID, CodeHash: s.hmac("code", chID, code), CreatedAt: now, ExpiresAt: now.Add(CodeTTL)}); ierr != nil {
+			return ierr
+		}
+		lim.Sends++
+		if serr := saveLimits(ctx, x, r, ss.SignerRef, lim); serr != nil {
+			return serr
 		}
 		a, err := x.Application(ctx, r.ApplicationID)
 		if err != nil {
 			return err
 		}
-		for _, sg := range r.Signers {
-			if sg.Ref == ss.SignerRef {
+		for i := range r.Signers {
+			if sg := &r.Signers[i]; sg.Ref == ss.SignerRef {
 				msg = codeMessage(sg.Email, a.Name, r.Locale, code)
 			}
 		}
@@ -265,10 +324,54 @@ func (s *Service) SendCode(ctx context.Context, secret string) error {
 	if err != nil || msg.To == "" {
 		return err
 	}
-	return s.cfg.Mailer.Send(ctx, msg)
+	if err := s.cfg.Mailer.Send(ctx, msg); err != nil {
+		if uerr := s.refundCode(ctx, secret, chID); uerr != nil {
+			s.log.ErrorContext(ctx, "refund code failed", "request_id", RequestID(ctx), "err", uerr)
+		}
+		return fmt.Errorf("send code email: %w", err)
+	}
+	return nil
 }
 
-// VerifyCode checks a code. Each attempt counts, even a wrong one.
+// refundCode gives back the send that a failed email consumed and
+// invalidates its code.
+func (s *Service) refundCode(ctx context.Context, secret, chID string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), idempotencyEndTimeout)
+	defer cancel()
+	return s.tx(ctx, func(x storage.Tx) error {
+		ss, err := s.session(ctx, x, secret)
+		if err != nil {
+			return err
+		}
+		r, err := x.Request(ctx, ss.RequestID)
+		if err != nil {
+			return err
+		}
+		lim, err := loadLimits(ctx, x, r.ID, ss.SignerRef)
+		if err != nil {
+			return err
+		}
+		ss.CodeSends = max(ss.CodeSends-1, 0)
+		lim.Sends = max(lim.Sends-1, 0)
+		if uerr := x.UpdateSession(ctx, ss); uerr != nil {
+			return uerr
+		}
+		ch, err := latestChallenge(ctx, x, ss.ID)
+		if err != nil {
+			return err
+		}
+		if ch != nil && ch.ID == chID {
+			ch.ExpiresAt = s.now()
+			if uerr := x.UpdateChallenge(ctx, ch); uerr != nil {
+				return uerr
+			}
+		}
+		return saveLimits(ctx, x, r, ss.SignerRef, lim)
+	})
+}
+
+// VerifyCode checks a code. Each attempt counts, even a wrong one, and a
+// signer who fails too often across all their sessions is locked.
 func (s *Service) VerifyCode(ctx context.Context, secret, code string) error {
 	var result error
 	err := s.tx(ctx, func(x storage.Tx) error {
@@ -277,7 +380,8 @@ func (s *Service) VerifyCode(ctx context.Context, secret, code string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := s.usable(ctx, x, ss); err != nil {
+		r, err := s.usable(ctx, x, ss)
+		if err != nil {
 			return err
 		}
 		now := s.now()
@@ -299,6 +403,14 @@ func (s *Service) VerifyCode(ctx context.Context, secret, code string) error {
 			ch.PassedAt = &now
 		} else {
 			result = errf(422, "code_incorrect", "the code is incorrect")
+			lim, lerr := loadLimits(ctx, x, r.ID, ss.SignerRef)
+			if lerr != nil {
+				return lerr
+			}
+			lim.Fails++
+			if serr := saveLimits(ctx, x, r, ss.SignerRef, lim); serr != nil {
+				return serr
+			}
 		}
 		return x.UpdateChallenge(ctx, ch)
 	})
@@ -327,10 +439,13 @@ func (s *Service) usable(ctx context.Context, x storage.Tx, ss *storage.Session)
 	if !now.Before(r.ExpiresAt) {
 		return nil, errExpired
 	}
-	for _, sg := range r.Signers {
-		if sg.Ref == ss.SignerRef && sg.State != client.SignerReady && sg.State != client.SignerViewed {
+	for i := range r.Signers {
+		if sg := &r.Signers[i]; sg.Ref == ss.SignerRef && sg.State != client.SignerReady && sg.State != client.SignerViewed {
 			return nil, errf(409, "signer_not_ready", "signer is %s", sg.State)
 		}
+	}
+	if err := signerLocked(ctx, x, r.ID, ss.SignerRef); err != nil {
+		return nil, err
 	}
 	return r, nil
 }
@@ -348,70 +463,64 @@ func passed(ctx context.Context, x storage.Tx, ss *storage.Session) (*storage.Ch
 }
 
 // Document returns the exact stored PDF for review after the code passed.
-func (s *Service) Document(ctx context.Context, secret string) ([]byte, error) {
+// Serving it records signer.viewed the first time, which signing requires.
+func (s *Service) Document(ctx context.Context, secret, ip, ua string) ([]byte, error) {
 	var b []byte
 	err := s.tx(ctx, func(x storage.Tx) error {
 		ss, err := s.session(ctx, x, secret)
 		if err != nil {
 			return err
 		}
-		r, err := s.usable(ctx, x, ss)
-		if err != nil {
+		if _, err = s.usable(ctx, x, ss); err != nil {
 			return err
 		}
-		if _, err := passed(ctx, x, ss); err != nil {
-			return err
-		}
-		b, err = x.DocumentContent(ctx, r.DocumentID)
-		return err
-	})
-	return b, err
-}
-
-// MarkViewed records signer.viewed the first time the review is shown.
-func (s *Service) MarkViewed(ctx context.Context, secret, ip, ua string) error {
-	return s.tx(ctx, func(x storage.Tx) error {
-		ss, err := s.session(ctx, x, secret)
-		if err != nil {
-			return err
-		}
-		if _, err := passed(ctx, x, ss); err != nil {
+		if _, err = passed(ctx, x, ss); err != nil {
 			return err
 		}
 		t, err := s.load(ctx, x, "", ss.RequestID)
 		if err != nil {
 			return err
 		}
-		sg := t.signer(ss.SignerRef)
-		if !t.open() || !t.now.Before(t.r.ExpiresAt) || sg.State != client.SignerReady {
-			return nil
+		if sg := t.signer(ss.SignerRef); sg != nil && sg.State == client.SignerReady {
+			sg.State = client.SignerViewed
+			if eerr := t.event(client.EventSignerViewed, sg.Ref, map[string]string{"ip": ip, "user_agent": ua}); eerr != nil {
+				return eerr
+			}
+			if ferr := t.finish(); ferr != nil {
+				return ferr
+			}
 		}
-		sg.State = client.SignerViewed
-		if err := t.event(client.EventSignerViewed, sg.Ref, map[string]string{"ip": ip, "user_agent": ua}); err != nil {
-			return err
-		}
-		return t.finish()
+		b, err = x.DocumentContent(ctx, t.r.DocumentID)
+		return err
 	})
+	return b, err
 }
 
+// Submission is a signer's form submission with the request metadata that
+// is recorded as evidence.
 type Submission struct {
-	Nonce          string
-	Decline        bool
-	Consent        bool
+	// Nonce is the form nonce of the session.
+	Nonce string
+	// Decline declines instead of signing.
+	Decline bool
+	// Consent is whether the signer ticked the consent box.
+	Consent bool
+	// DocumentSHA256 is the digest of the document the signer reviewed.
 	DocumentSHA256 string
-	Reason         string
-	IP             string
-	UserAgent      string
+	// Reason is the optional decline reason.
+	Reason string
+	// IP and UserAgent are recorded in the signing event.
+	IP, UserAgent string
 }
 
 // Submit signs or declines in one transaction that rechecks every
 // precondition and writes the session, the challenge and the request only
 // if none of them changed since they were read. A retry with the same
 // session returns the first outcome.
-func (s *Service) Submit(ctx context.Context, secret string, sub Submission) (string, error) {
-	var redirect, completed string
+func (s *Service) Submit(ctx context.Context, secret string, sub *Submission) error {
+	var completed string
 	err := s.tx(ctx, func(x storage.Tx) error {
-		redirect, completed = "", ""
+		completed = ""
 		ss, err := s.session(ctx, x, secret)
 		if err != nil {
 			return err
@@ -420,7 +529,6 @@ func (s *Service) Submit(ctx context.Context, secret string, sub Submission) (st
 			return errf(403, "bad_nonce", "the form does not belong to this session")
 		}
 		if ss.Outcome != "" {
-			redirect = returnWith(ss.ReturnURL, ss.RequestID, ss.Outcome)
 			return nil
 		}
 		t, err := s.load(ctx, x, "", ss.RequestID)
@@ -436,11 +544,17 @@ func (s *Service) Submit(ctx context.Context, secret string, sub Submission) (st
 			return errExpired
 		}
 		sg := t.signer(ss.SignerRef)
+		if sg == nil {
+			return errNotFound
+		}
 		if sg.State == client.SignerWaiting {
 			return errf(409, "not_your_turn", "an earlier signer has not signed yet")
 		}
 		if sg.State != client.SignerReady && sg.State != client.SignerViewed {
 			return errf(409, "signer_not_ready", "signer is %s", sg.State)
+		}
+		if lerr := signerLocked(ctx, x, t.r.ID, ss.SignerRef); lerr != nil {
+			return lerr
 		}
 		ch, err := passed(ctx, x, ss)
 		if err != nil {
@@ -452,6 +566,9 @@ func (s *Service) Submit(ctx context.Context, secret string, sub Submission) (st
 		}
 		if sub.DocumentSHA256 != d.SHA256 {
 			return errf(409, "document_mismatch", "the reviewed document is not the stored document")
+		}
+		if !sub.Decline && sg.State != client.SignerViewed {
+			return errf(409, "document_not_viewed", "the document must be opened before it can be signed")
 		}
 		data := evidence.SignedData{
 			DocumentSHA256: d.SHA256,
@@ -506,18 +623,17 @@ func (s *Service) Submit(ctx context.Context, secret string, sub Submission) (st
 		if err := x.UpdateChallenge(ctx, ch); err != nil {
 			return err
 		}
-		redirect = returnWith(ss.ReturnURL, ss.RequestID, outcome)
 		return t.finish()
 	})
 	if err != nil {
-		return "", err
+		return err
 	}
 	if completed != "" {
 		if err := s.Finalize(ctx, completed); err != nil {
-			s.log.Error("finalize failed; the worker will retry", "request_id", completed, "err", err)
+			s.log.ErrorContext(ctx, "finalize failed; the worker will retry", "request_id", completed, "err", err)
 		}
 	}
-	return redirect, nil
+	return nil
 }
 
 func (t *rtx) allSigned() bool {

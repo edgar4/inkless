@@ -7,24 +7,34 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"net/http"
+	"time"
 
 	"github.com/digitorus/timestamp"
 )
 
+const maxResponseBytes = 1 << 20
+
+var defaultHTTP = &http.Client{Timeout: 30 * time.Second}
+
+// Client requests timestamps from one RFC 3161 time-stamping authority.
 type Client struct {
-	URL  string
+	// URL is the authority's HTTP endpoint.
+	URL string
+	// HTTP is the client used for requests; nil selects one with a 30 second timeout.
 	HTTP *http.Client
 }
 
-// Timestamp returns a DER TimeStampToken over SHA-256(data).
+// Timestamp returns a DER TimeStampToken over SHA-256(data). It rejects
+// responses whose imprint or nonce does not match the request.
 func (c *Client) Timestamp(ctx context.Context, data []byte) ([]byte, error) {
 	nonce, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 63))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("tsa: generate nonce: %w", err)
 	}
 	reqBody, err := timestamp.CreateRequest(bytes.NewReader(data), &timestamp.RequestOptions{
 		Hash:         crypto.SHA256,
@@ -32,25 +42,25 @@ func (c *Client) Timestamp(ctx context.Context, data []byte) ([]byte, error) {
 		Nonce:        nonce,
 	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("tsa: create request: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL, bytes.NewReader(reqBody))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("tsa: build http request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/timestamp-query")
 	hc := c.HTTP
 	if hc == nil {
-		hc = http.DefaultClient
+		hc = defaultHTTP
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("tsa: send request: %w", err)
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("tsa: read response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("tsa: http %d", resp.StatusCode)
@@ -61,10 +71,10 @@ func (c *Client) Timestamp(ctx context.Context, data []byte) ([]byte, error) {
 	}
 	sum := sha256.Sum256(data)
 	if ts.HashAlgorithm != crypto.SHA256 || !bytes.Equal(ts.HashedMessage, sum[:]) {
-		return nil, fmt.Errorf("tsa: response imprint does not match request")
+		return nil, errors.New("tsa: response imprint does not match request")
 	}
 	if ts.Nonce == nil || ts.Nonce.Cmp(nonce) != 0 {
-		return nil, fmt.Errorf("tsa: response nonce does not match request")
+		return nil, errors.New("tsa: response nonce does not match request")
 	}
 	return ts.RawToken, nil
 }

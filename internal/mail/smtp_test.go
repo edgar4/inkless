@@ -3,6 +3,7 @@ package mail
 import (
 	"bufio"
 	"context"
+	"log/slog"
 	"net"
 	"strings"
 	"testing"
@@ -13,22 +14,22 @@ func TestSMTPSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	got := make(chan string, 1)
 	go func() {
-		c, err := l.Accept()
-		if err != nil {
+		c, acceptErr := l.Accept()
+		if acceptErr != nil {
 			return
 		}
-		defer c.Close()
+		defer func() { _ = c.Close() }()
 		r := bufio.NewReader(c)
 		say := func(s string) { _, _ = c.Write([]byte(s + "\r\n")) }
 		say("220 synthetic")
 		var data strings.Builder
 		inData := false
 		for {
-			line, err := r.ReadString('\n')
-			if err != nil {
+			line, readErr := r.ReadString('\n')
+			if readErr != nil {
 				return
 			}
 			switch {
@@ -66,5 +67,54 @@ func TestSMTPSend(t *testing.T) {
 	}
 	if _, err := ParseSMTP("http://x", ""); err == nil {
 		t.Error("accepted http URL")
+	}
+}
+
+func TestSMTPRefusesPlaintextRemote(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	go func() {
+		c, acceptErr := l.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		r := bufio.NewReader(c)
+		_, _ = c.Write([]byte("220 synthetic\r\n"))
+		for {
+			line, readErr := r.ReadString('\n')
+			if readErr != nil {
+				return
+			}
+			if strings.HasPrefix(line, "QUIT") {
+				_, _ = c.Write([]byte("221 bye\r\n"))
+				return
+			}
+			_, _ = c.Write([]byte("250 ok\r\n"))
+		}
+	}()
+	m, err := ParseSMTP("smtp://user:secret@mail.example.test?from=inkless@example.test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.addr = l.Addr().String()
+	err = m.Send(context.Background(), Message{To: "signer@example.test", Subject: "s", Text: "t"})
+	if err == nil || !strings.Contains(err.Error(), "without TLS") {
+		t.Fatalf("want refusal, got %v", err)
+	}
+}
+
+func TestLogMasksRecipient(t *testing.T) {
+	var buf strings.Builder
+	l := Log{Logger: slog.New(slog.NewTextHandler(&buf, nil))}
+	if err := l.Send(context.Background(), Message{To: "signer@example.test", Subject: "s", Text: "Your code is 123456."}); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "123456") || !strings.Contains(out, "s***@example.test") || strings.Contains(out, "signer@") {
+		t.Fatalf("unexpected log: %s", out)
 	}
 }

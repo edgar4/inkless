@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/edgar4/inkless/client"
@@ -27,12 +29,21 @@ import (
 	"github.com/edgar4/inkless/verify"
 )
 
+// Env is a running in-process Inkless.
 type Env struct {
-	URL     string
+	// URL is the server's base URL.
+	URL string
+	// Service is the running service, for direct calls and ticking jobs.
 	Service *service.Service
-	Mailer  *Mailer
-	Keys    *signer.Keys
-	Store   storage.Store
+	// Mailer captures the codes the service emails.
+	Mailer *Mailer
+	// Keys are the signing and trust keys the service uses.
+	Keys *signer.Keys
+	// Store is the open database.
+	Store storage.Store
+	// Clock is the service's clock. Advance it to move time forward
+	// without waiting.
+	Clock *Clock
 
 	srv, tsa *httptest.Server
 	cancel   func()
@@ -44,11 +55,11 @@ type Env struct {
 func Start(ctx context.Context, dbURL string) (*Env, error) {
 	pki, err := devpki.New(time.Now())
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("testenv: dev pki: %w", err)
 	}
 	keys, err := signer.DevKeys(pki, time.Now().UTC())
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("testenv: dev keys: %w", err)
 	}
 	return StartWith(ctx, dbURL, keys, pki.TSA)
 }
@@ -58,19 +69,20 @@ func Start(ctx context.Context, dbURL string) (*Env, error) {
 func StartWith(ctx context.Context, dbURL string, keys *signer.Keys, tsa devpki.Cert) (*Env, error) {
 	st, err := storage.Open(ctx, dbURL)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("testenv: open store: %w", err)
 	}
-	e := &Env{Mailer: &Mailer{}, Keys: keys, Store: st, done: make(chan struct{})}
+	e := &Env{Mailer: &Mailer{}, Keys: keys, Store: st, Clock: &Clock{}, done: make(chan struct{})}
 	e.tsa = httptest.NewServer(devpki.TSAHandler(tsa, time.Now))
 	e.srv = httptest.NewUnstartedServer(nil)
 	e.URL = "http://" + e.srv.Listener.Addr().String()
 	e.Service = service.New(st, service.Config{
 		BaseURL: e.URL, Secret: []byte(randHex()), Keys: keys, TSAURL: e.tsa.URL, Mailer: e.Mailer,
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Development: true,
 	})
+	e.Service.Now = e.Clock.Now
 	e.srv.Config.Handler = server.Handler(e.Service, server.Options{})
 	e.srv.Start()
-	jobs, cancel := context.WithCancel(context.Background())
+	jobs, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	e.cancel = cancel
 	go func() { e.Service.Run(jobs, 50*time.Millisecond); close(e.done) }()
 	return e, nil
@@ -81,7 +93,7 @@ func StartWith(ctx context.Context, dbURL string, keys *signer.Keys, tsa devpki.
 func (e *Env) Complete(ctx context.Context) (final, pkg []byte, err error) {
 	creds, err := e.Service.CreateApplication(ctx, service.ApplicationSettings{Name: "Synthetic App", AllowedOrigins: []string{"https://app.example.test"}})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("create application: %w", err)
 	}
 	c := &client.Client{BaseURL: e.URL, APIKey: creds.APIKey}
 	doc, err := c.UploadDocument(ctx, fixture.SyntheticPDF("Synthetic agreement", randHex()), client.IdempotencyKey())
@@ -106,27 +118,42 @@ func (e *Env) Complete(ctx context.Context) (final, pkg []byte, err error) {
 		return nil, nil, err
 	}
 	b := NewBrowser(e.URL)
-	if resp, err := b.Ready(sess.URL, e.Mailer, addr); err != nil || resp.Status != 200 {
-		return nil, nil, fmt.Errorf("review page: %v %v", resp, err)
+	resp, err := b.Ready(sess.URL, e.Mailer, addr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open review page: %w", err)
 	}
-	if _, err := b.Sign(); err != nil {
-		return nil, nil, err
+	if resp.Status != http.StatusOK {
+		return nil, nil, fmt.Errorf("review page: status %d", resp.Status)
 	}
-	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	if _, err = b.Sign(); err != nil {
+		return nil, nil, fmt.Errorf("sign: %w", err)
+	}
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
+	deadline := time.NewTimer(30 * time.Second)
+	defer deadline.Stop()
+	for {
 		if pkg, err = c.Artifact(ctx, r.ID, "evidence.zip"); err == nil {
 			final, err = c.Artifact(ctx, r.ID, "final.pdf")
 			return final, pkg, err
 		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, fmt.Errorf("request %s: %w", r.ID, ctx.Err())
+		case <-deadline.C:
+			return nil, nil, fmt.Errorf("request %s did not complete: %w", r.ID, err)
+		case <-poll.C:
+		}
 	}
-	return nil, nil, fmt.Errorf("request %s did not complete: %v", r.ID, err)
 }
 
+// Close stops the server and background jobs and closes the store.
 func (e *Env) Close() {
 	e.cancel()
 	<-e.done
 	e.srv.Close()
 	e.tsa.Close()
-	e.Store.Close()
+	_ = e.Store.Close()
 }
 
 // VerifyOptions returns the trust configuration matching the env's keys.
@@ -140,12 +167,22 @@ func randHex() string {
 	return hex.EncodeToString(b)
 }
 
+// Clock is real time plus an offset that tests advance.
+type Clock struct{ offset atomic.Int64 }
+
+// Now returns the current time moved forward by the total Advance.
+func (c *Clock) Now() time.Time { return time.Now().Add(time.Duration(c.offset.Load())) }
+
+// Advance moves the clock forward by d.
+func (c *Clock) Advance(d time.Duration) { c.offset.Add(int64(d)) }
+
 // Mailer captures messages instead of sending them.
 type Mailer struct {
 	mu   sync.Mutex
 	msgs []mail.Message
 }
 
+// Send records msg.
 func (m *Mailer) Send(_ context.Context, msg mail.Message) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -170,11 +207,13 @@ func (m *Mailer) LastCode(addr string) string {
 // Browser drives the hosted ceremony like a user agent with cookies. It
 // does not follow redirects, so outcomes can be inspected.
 type Browser struct {
+	// Base is the server's base URL.
 	Base string
 	c    *http.Client
 	page string
 }
 
+// NewBrowser returns a Browser with an empty cookie jar for the server at base.
 func NewBrowser(base string) *Browser {
 	jar, _ := cookiejar.New(nil)
 	return &Browser{Base: base, c: &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
@@ -182,23 +221,29 @@ func NewBrowser(base string) *Browser {
 
 // Response is a page or redirect.
 type Response struct {
-	Status   int
+	// Status is the HTTP status code.
+	Status int
+	// Location is the Location header, set on redirects.
 	Location string
-	Body     string
+	// Body is the response body.
+	Body string
 }
 
 func (b *Browser) do(req *http.Request) (*Response, error) {
 	resp, err := b.c.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("send request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read response: %w", err)
+	}
 	r := &Response{Status: resp.StatusCode, Location: resp.Header.Get("Location"), Body: string(body)}
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
 		b.page = r.Body
 	}
-	return r, err
+	return r, nil
 }
 
 // Get loads a URL (absolute, or a path on Base).
@@ -206,9 +251,9 @@ func (b *Browser) Get(u string) (*Response, error) {
 	if strings.HasPrefix(u, "/") {
 		u = b.Base + u
 	}
-	req, err := http.NewRequest(http.MethodGet, u, nil)
+	req, err := http.NewRequest(http.MethodGet, u, http.NoBody)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("build request: %w", err)
 	}
 	return b.do(req)
 }
@@ -232,7 +277,7 @@ func (b *Browser) Post(path string, fields url.Values) (*Response, error) {
 	}
 	req, err := http.NewRequest(http.MethodPost, b.Base+path, strings.NewReader(fields.Encode()))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	return b.do(req)
@@ -245,27 +290,80 @@ func (b *Browser) Page() string { return b.page }
 // review page. It returns the review page response.
 func (b *Browser) Ready(link string, m *Mailer, email string) (*Response, error) {
 	steps := []func() (*Response, error){
-		func() (*Response, error) { return b.Get(link) },
+		func() (*Response, error) { return b.Open(link) },
 		func() (*Response, error) { return b.Get("/c") },
 		func() (*Response, error) { return b.Post("/c/code", nil) },
 		func() (*Response, error) { return b.Get("/c") },
 		func() (*Response, error) { return b.Post("/c/verify", url.Values{"code": {m.LastCode(email)}}) },
 		func() (*Response, error) { return b.Get("/c") },
+		b.view,
 	}
 	var r *Response
-	var err error
 	for _, s := range steps {
-		if r, err = s(); err != nil {
+		next, err := s()
+		if err != nil {
 			return nil, err
 		}
-		if r.Status >= 400 {
-			return r, nil
+		if next.Status >= 400 {
+			return next, nil
+		}
+		if next.Body != "" || r == nil {
+			r = next
 		}
 	}
 	return r, nil
 }
 
-// Sign ticks consent and signs on the current review page.
+// Open loads a signing link like a user who presses its start button: the
+// link page asks first, and only the form post consumes the link. It
+// returns the response that carries the session cookie, or the link page
+// itself when the link cannot be opened.
+func (b *Browser) Open(link string) (*Response, error) {
+	resp, err := b.Get(link)
+	if err != nil || resp.Status != http.StatusOK {
+		return resp, err
+	}
+	return b.Post(strings.TrimPrefix(link, b.Base), nil)
+}
+
+// view fetches the PDF the review page embeds, which is what lets the
+// signer sign.
+func (b *Browser) view() (*Response, error) {
+	resp, err := b.Get("/c/document.pdf")
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = ""
+	return resp, nil
+}
+
+var continueRE = regexp.MustCompile(`class="continue" href="([^"]+)"`)
+
+// Sign ticks consent and signs on the current review page. The signed page
+// links back to the application; on success the returned Location is that
+// link, as if the signer had followed it.
 func (b *Browser) Sign() (*Response, error) {
-	return b.Post("/c/sign", url.Values{"consent": {"yes"}})
+	return b.finish(b.Post("/c/sign", url.Values{"consent": {"yes"}}))
+}
+
+// Decline declines on the current review page with the given reason. Like
+// Sign, it resolves Location to the link back to the application.
+func (b *Browser) Decline(reason string) (*Response, error) {
+	return b.finish(b.Post("/c/decline", url.Values{"reason": {reason}}))
+}
+
+func (b *Browser) finish(resp *Response, err error) (*Response, error) {
+	if err != nil || resp.Status != http.StatusSeeOther {
+		return resp, err
+	}
+	saved := b.page
+	defer func() { b.page = saved }()
+	page, err := b.Get(resp.Location)
+	if err != nil {
+		return nil, err
+	}
+	if m := continueRE.FindStringSubmatch(page.Body); m != nil {
+		resp.Location = html.UnescapeString(m[1])
+	}
+	return resp, nil
 }

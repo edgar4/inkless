@@ -11,12 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/edgar4/inkless/storage"
-	_ "github.com/edgar4/inkless/storage/mysql"
-	_ "github.com/edgar4/inkless/storage/postgres"
-	_ "github.com/edgar4/inkless/storage/sqlite"
+	_ "github.com/edgar4/inkless/storage/mysql"    // registers the mysql driver
+	_ "github.com/edgar4/inkless/storage/postgres" // registers the postgres driver
+	_ "github.com/edgar4/inkless/storage/sqlite"   // registers the sqlite driver
 	"github.com/edgar4/inkless/storage/storagetest"
 )
 
@@ -37,53 +36,57 @@ func Drivers() []string {
 
 // Database creates an empty database for driver and returns its URL and a
 // cleanup func.
-func Database(ctx context.Context, driverName string) (string, func(), error) {
+func Database(ctx context.Context, driverName string) (dbURL string, cleanup func(), err error) {
 	if driverName == "sqlite" {
-		dir, err := os.MkdirTemp("", "inkless-sqlite-")
-		if err != nil {
-			return "", nil, err
+		dir, mkErr := os.MkdirTemp("", "inkless-sqlite-")
+		if mkErr != nil {
+			return "", nil, fmt.Errorf("testenv: create temp dir: %w", mkErr)
 		}
-		return "sqlite:" + filepath.Join(dir, "inkless.db"), func() { os.RemoveAll(dir) }, nil
+		return "sqlite:" + filepath.Join(dir, "inkless.db"), func() { _ = os.RemoveAll(dir) }, nil
 	}
 	base := os.Getenv(serverURL[driverName])
 	if base == "" {
 		return "", nil, fmt.Errorf("testenv: %s not set", serverURL[driverName])
 	}
-	name := fmt.Sprintf("inkless_test_%d", time.Now().UnixNano())
-	var admin *sql.DB
-	var err error
-	switch driverName {
-	case "postgres":
-		admin, err = sql.Open("pgx", base)
-	case "mysql":
-		var u *url.URL
-		if u, err = url.Parse(base); err == nil {
-			admin, err = sql.Open("mysql", u.User.String()+"@tcp("+u.Host+")/")
-		}
-	default:
-		err = fmt.Errorf("testenv: unknown driver %q", driverName)
-	}
-	if err != nil {
-		return "", nil, err
-	}
-	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+name); err != nil {
-		admin.Close()
-		return "", nil, err
-	}
 	u, err := url.Parse(base)
 	if err != nil {
-		admin.Close()
+		return "", nil, fmt.Errorf("testenv: parse %s: %w", serverURL[driverName], err)
+	}
+	admin, err := openAdmin(driverName, u)
+	if err != nil {
 		return "", nil, err
 	}
+	name := "inkless_test_" + randHex()
+	if _, err = admin.ExecContext(ctx, "CREATE DATABASE "+name); err != nil { //nolint:gosec // name is generated hex, and identifiers cannot be bound
+		_ = admin.Close()
+		return "", nil, fmt.Errorf("testenv: create database: %w", err)
+	}
 	u.Path = "/" + name
-	drop := "DROP DATABASE IF EXISTS " + name
+	drop := "DROP DATABASE IF EXISTS " + name //nolint:gosec // name is generated hex, and identifiers cannot be bound
 	if driverName == "postgres" {
 		drop += " WITH (FORCE)"
 	}
 	return u.String(), func() {
-		_, _ = admin.Exec(drop)
-		admin.Close()
+		_, _ = admin.ExecContext(context.WithoutCancel(ctx), drop) //nolint:gosec // name is generated hex, and identifiers cannot be bound
+		_ = admin.Close()
 	}, nil
+}
+
+func openAdmin(driverName string, base *url.URL) (*sql.DB, error) {
+	var driver, dsn string
+	switch driverName {
+	case "postgres":
+		driver, dsn = "pgx", base.String()
+	case "mysql":
+		driver, dsn = "mysql", base.User.String()+"@tcp("+base.Host+")/"
+	default:
+		return nil, fmt.Errorf("testenv: unknown driver %q", driverName)
+	}
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("testenv: open %s: %w", driverName, err)
+	}
+	return db, nil
 }
 
 // Conformance runs the storage conformance suite against driver, skipping
@@ -102,7 +105,12 @@ func Conformance(t *testing.T, driverName string) {
 			cleanup()
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { s.Close(); cleanup() })
+		t.Cleanup(func() {
+			if closeErr := s.Close(); closeErr != nil {
+				t.Error(closeErr)
+			}
+			cleanup()
+		})
 		return s
 	})
 }

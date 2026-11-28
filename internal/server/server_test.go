@@ -64,6 +64,11 @@ func TestAcceptance(t *testing.T) {
 				{"IdempotencyKeys", testIdempotencyKeys},
 				{"UploadRejects", testUploadRejects},
 				{"WebhookRetry", testWebhookRetry},
+				{"SignRequiresDocumentView", testSignRequiresDocumentView},
+				{"SignerLockout", testSignerLockout},
+				{"SessionCap", testSessionCap},
+				{"ResponseHeaders", testResponseHeaders},
+				{"CeremonyPolicy", testCeremonyPolicy},
 			} {
 				t.Run(tc.name, tc.fn)
 			}
@@ -84,7 +89,12 @@ func newApp(t *testing.T, webhook string) (*client.Client, *service.Credentials)
 	return &client.Client{BaseURL: env.URL, APIKey: creds.APIKey}, creds
 }
 
-func issued(t *testing.T, c *client.Client, routing string, signers int, ttl time.Duration) *client.SigningRequest {
+func issued(t *testing.T, c *client.Client, routing string, signers int) *client.SigningRequest {
+	t.Helper()
+	return issuedFor(t, c, routing, signers, time.Hour)
+}
+
+func issuedFor(t *testing.T, c *client.Client, routing string, signers int, ttl time.Duration) *client.SigningRequest {
 	t.Helper()
 	ctx := context.Background()
 	n := seq.Add(1)
@@ -92,7 +102,7 @@ func issued(t *testing.T, c *client.Client, routing string, signers int, ttl tim
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := client.CreateSigningRequest{DocumentID: doc.ID, Routing: routing, ExpiresAt: time.Now().Add(ttl)}
+	in := client.CreateSigningRequest{DocumentID: doc.ID, Routing: routing, ExpiresAt: env.Clock.Now().Add(ttl)}
 	for i := 1; i <= signers; i++ {
 		in.Signers = append(in.Signers, client.SignerInput{
 			Ref: fmt.Sprintf("s%d", i), Name: fmt.Sprintf("Signer %d", i), Email: fmt.Sprintf("s%d-%d@example.test", i, n), Order: i,
@@ -150,7 +160,7 @@ func ready(t *testing.T, c *client.Client, r *client.SigningRequest, ref string)
 	return b
 }
 
-func status(t *testing.T, r *testenv.Response, err error, want int) *testenv.Response {
+func status(t *testing.T, r *testenv.Response, err error, want int) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +168,35 @@ func status(t *testing.T, r *testenv.Response, err error, want int) *testenv.Res
 	if r.Status != want {
 		t.Fatalf("status %d, want %d", r.Status, want)
 	}
-	return r
+}
+
+func send(t *testing.T, req *http.Request) (code int, header http.Header, body []byte) {
+	t.Helper()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if body, err = io.ReadAll(resp.Body); err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, resp.Header, body
+}
+
+func execSQL(t *testing.T, query string) {
+	t.Helper()
+	if _, err := env.Store.(interface{ DB() *sql.DB }).DB().Exec(query); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func await(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
 }
 
 func apiStatus(t *testing.T, err error, want int, code string) {
@@ -190,13 +228,19 @@ func eventually(t *testing.T, what string, ok func() bool) {
 
 func testReplayedSessionLink(t *testing.T) {
 	c, _ := newApp(t, "")
-	r := issued(t, c, "parallel", 1, time.Hour)
+	r := issued(t, c, "parallel", 1)
 	link := mustSession(t, c, r, "s1")
 	if !strings.HasPrefix(link, env.URL+"/s/") || strings.Contains(link, r.ID) || strings.Contains(link, "example.test") {
 		t.Fatalf("link leaks data: %s", link)
 	}
+	preview := testenv.NewBrowser(env.URL)
+	resp, err := preview.Get(link)
+	status(t, resp, err, http.StatusOK)
+	if strings.Contains(resp.Body, "inkless_ceremony") || !strings.Contains(resp.Body, `method="post"`) {
+		t.Fatal("the link page must ask before consuming the link")
+	}
 	b := testenv.NewBrowser(env.URL)
-	resp, err := b.Get(link)
+	resp, err = b.Open(link)
 	status(t, resp, err, http.StatusSeeOther)
 	resp, err = b.Get(link)
 	status(t, resp, err, http.StatusGone)
@@ -206,12 +250,12 @@ func testReplayedSessionLink(t *testing.T) {
 
 func testReplayedCode(t *testing.T) {
 	c, _ := newApp(t, "")
-	r := issued(t, c, "parallel", 1, time.Hour)
+	r := issued(t, c, "parallel", 1)
 	b1 := ready(t, c, r, "s1")
 	code := env.Mailer.LastCode(email(r, "s1"))
 
 	b2 := testenv.NewBrowser(env.URL)
-	resp, err := b2.Get(mustSession(t, c, r, "s1"))
+	resp, err := b2.Open(mustSession(t, c, r, "s1"))
 	status(t, resp, err, http.StatusSeeOther)
 	resp, err = b2.Get("/c")
 	status(t, resp, err, 200)
@@ -235,9 +279,9 @@ func testReplayedCode(t *testing.T) {
 
 func testCodeLockout(t *testing.T) {
 	c, _ := newApp(t, "")
-	r := issued(t, c, "parallel", 1, time.Hour)
+	r := issued(t, c, "parallel", 1)
 	b := testenv.NewBrowser(env.URL)
-	resp, err := b.Get(mustSession(t, c, r, "s1"))
+	resp, err := b.Open(mustSession(t, c, r, "s1"))
 	status(t, resp, err, http.StatusSeeOther)
 	resp, err = b.Get("/c")
 	status(t, resp, err, 200)
@@ -262,7 +306,7 @@ func testCodeLockout(t *testing.T) {
 
 func testSignAfterRevoke(t *testing.T) {
 	c, _ := newApp(t, "")
-	r := issued(t, c, "parallel", 1, time.Hour)
+	r := issued(t, c, "parallel", 1)
 	b := ready(t, c, r, "s1")
 	if _, err := c.Revoke(context.Background(), r.ID, "synthetic test", client.IdempotencyKey()); err != nil {
 		t.Fatal(err)
@@ -278,11 +322,13 @@ func testSignAfterRevoke(t *testing.T) {
 
 func testSignAfterExpiry(t *testing.T) {
 	c, _ := newApp(t, "")
-	r := issued(t, c, "parallel", 1, 3*time.Second)
+	r := issuedFor(t, c, "parallel", 1, 10*time.Minute)
 	b := ready(t, c, r, "s1")
-	time.Sleep(time.Until(r.ExpiresAt) + 100*time.Millisecond)
+	env.Clock.Advance(11 * time.Minute)
 	resp, err := b.Sign()
 	status(t, resp, err, http.StatusConflict)
+	_, err = c.Revoke(context.Background(), r.ID, "synthetic test", client.IdempotencyKey())
+	apiStatus(t, err, http.StatusConflict, "")
 	eventually(t, "expiry job", func() bool { return get(t, c, r.ID).State == client.StateExpired })
 	if s := get(t, c, r.ID).Signers[0].State; s == client.SignerSigned {
 		t.Fatalf("signer %s", s)
@@ -291,7 +337,7 @@ func testSignAfterExpiry(t *testing.T) {
 
 func testConcurrentSigningSameSigner(t *testing.T) {
 	c, _ := newApp(t, "")
-	r := issued(t, c, "parallel", 1, time.Hour)
+	r := issued(t, c, "parallel", 1)
 	browsers := []*testenv.Browser{ready(t, c, r, "s1"), ready(t, c, r, "s1")}
 	codes := make([]int, len(browsers))
 	var wg sync.WaitGroup
@@ -303,7 +349,7 @@ func testConcurrentSigningSameSigner(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if !(codes[0] == http.StatusSeeOther && codes[1] == http.StatusConflict) && !(codes[1] == http.StatusSeeOther && codes[0] == http.StatusConflict) {
+	if (codes[0] != http.StatusSeeOther || codes[1] != http.StatusConflict) && (codes[1] != http.StatusSeeOther || codes[0] != http.StatusConflict) {
 		t.Fatalf("statuses %v, want one 303 and one 409", codes)
 	}
 	if got := get(t, c, r.ID); got.State != client.StateCompleted {
@@ -313,7 +359,7 @@ func testConcurrentSigningSameSigner(t *testing.T) {
 
 func testConcurrentSigningParallelSigners(t *testing.T) {
 	c, _ := newApp(t, "")
-	r := issued(t, c, "parallel", 3, time.Hour)
+	r := issued(t, c, "parallel", 3)
 	var browsers []*testenv.Browser
 	for _, s := range r.Signers {
 		browsers = append(browsers, ready(t, c, r, s.Ref))
@@ -372,19 +418,15 @@ func verifyAPI(t *testing.T, apiKey string, pdf, pkg []byte) (int, verify.Report
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", w.FormDataContentType())
 	req.Header.Set("Idempotency-Key", client.IdempotencyKey())
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
+	code, _, b := send(t, req)
 	var rep verify.Report
-	_ = json.NewDecoder(resp.Body).Decode(&rep)
-	return resp.StatusCode, rep
+	_ = json.Unmarshal(b, &rep)
+	return code, rep
 }
 
 func testSubmitRetryIsIdempotent(t *testing.T) {
 	c, _ := newApp(t, "")
-	r := issued(t, c, "parallel", 2, time.Hour)
+	r := issued(t, c, "parallel", 2)
 	b := ready(t, c, r, "s1")
 	first, err := b.Sign()
 	status(t, first, err, http.StatusSeeOther)
@@ -405,7 +447,7 @@ func testSubmitRetryIsIdempotent(t *testing.T) {
 
 func testSequentialTurn(t *testing.T) {
 	c, _ := newApp(t, "")
-	r := issued(t, c, "sequential", 2, time.Hour)
+	r := issued(t, c, "sequential", 2)
 	_, err := session(c, r, "s2", origin+"/done")
 	apiStatus(t, err, http.StatusConflict, "signer_not_ready")
 	resp, err := ready(t, c, r, "s1").Sign()
@@ -419,9 +461,9 @@ func testSequentialTurn(t *testing.T) {
 
 func testDecline(t *testing.T) {
 	c, _ := newApp(t, "")
-	r := issued(t, c, "parallel", 2, time.Hour)
+	r := issued(t, c, "parallel", 2)
 	b := ready(t, c, r, "s1")
-	resp, err := b.Post("/c/decline", url.Values{"reason": {"synthetic reason"}})
+	resp, err := b.Decline("synthetic reason")
 	status(t, resp, err, http.StatusSeeOther)
 	if u, _ := url.Parse(resp.Location); u.Query().Get("outcome") != "declined" || u.Query().Get("request_id") != r.ID || len(u.Query()) != 2 {
 		t.Fatalf("return URL %s", resp.Location)
@@ -436,28 +478,23 @@ func testDecline(t *testing.T) {
 
 func testReturnURLMustBeAllowed(t *testing.T) {
 	c, _ := newApp(t, "")
-	r := issued(t, c, "parallel", 1, time.Hour)
+	r := issued(t, c, "parallel", 1)
 	for _, u := range []string{"https://evil.example.test/x", "javascript:alert(1)", origin + "/x#frag", "/relative"} {
 		_, err := session(c, r, "s1", u)
 		apiStatus(t, err, http.StatusUnprocessableEntity, "return_url_not_allowed")
 	}
 }
 
-func post(t *testing.T, key, apiKey, path, body string) (*http.Response, string) {
+func post(t *testing.T, key, apiKey, body string) (code int, header http.Header, resp string) {
 	t.Helper()
-	req, _ := http.NewRequest(http.MethodPost, env.URL+path, strings.NewReader(body))
+	req, _ := http.NewRequest(http.MethodPost, env.URL+"/v1/signing-requests", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
 	if key != "" {
 		req.Header.Set("Idempotency-Key", key)
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(resp.Body)
-	return resp, string(b)
+	code, header, b := send(t, req)
+	return code, header, string(b)
 }
 
 func testIdempotencyKeys(t *testing.T) {
@@ -473,23 +510,21 @@ func testIdempotencyKeys(t *testing.T) {
 		})
 		return string(b)
 	}
-	resp, _ := post(t, "", creds.APIKey, "/v1/signing-requests", body("a"))
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("missing key: %d", resp.StatusCode)
+	if code, _, _ := post(t, "", creds.APIKey, body("a")); code != http.StatusBadRequest {
+		t.Fatalf("missing key: %d", code)
 	}
 
 	key, first := client.IdempotencyKey(), body("a")
-	r1, b1 := post(t, key, creds.APIKey, "/v1/signing-requests", first)
-	r2, b2 := post(t, key, creds.APIKey, "/v1/signing-requests", first)
-	if r1.StatusCode != 201 || r2.StatusCode != 201 || b1 != b2 || r2.Header.Get("Idempotent-Replayed") != "true" {
-		t.Fatalf("replay: %d %d %q", r1.StatusCode, r2.StatusCode, r2.Header.Get("Idempotent-Replayed"))
+	c1, _, b1 := post(t, key, creds.APIKey, first)
+	c2, h2, b2 := post(t, key, creds.APIKey, first)
+	if c1 != 201 || c2 != 201 || b1 != b2 || h2.Get("Idempotent-Replayed") != "true" {
+		t.Fatalf("replay: %d %d %q", c1, c2, h2.Get("Idempotent-Replayed"))
 	}
-	r3, _ := post(t, key, creds.APIKey, "/v1/signing-requests", body("b"))
-	if r3.StatusCode != http.StatusUnprocessableEntity {
-		t.Fatalf("reused key with other body: %d", r3.StatusCode)
+	if c3, _, _ := post(t, key, creds.APIKey, body("b")); c3 != http.StatusUnprocessableEntity {
+		t.Fatalf("reused key with other body: %d", c3)
 	}
 	_, other := newApp(t, "")
-	if r4, b4 := post(t, key, other.APIKey, "/v1/signing-requests", first); r4.StatusCode == 201 && b4 == b1 {
+	if c4, _, b4 := post(t, key, other.APIKey, first); c4 == 201 && b4 == b1 {
 		t.Fatal("idempotency keys leak across applications")
 	}
 
@@ -497,15 +532,15 @@ func testIdempotencyKeys(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			resp, b := post(t, key, creds.APIKey, "/v1/signing-requests", same)
-			switch resp.StatusCode {
+			code, _, b := post(t, key, creds.APIKey, same)
+			switch code {
 			case 201:
 				var r client.SigningRequest
 				_ = json.Unmarshal([]byte(b), &r)
 				ids.Store(r.ID, true)
 			case http.StatusConflict:
 			default:
-				t.Errorf("concurrent: %d %s", resp.StatusCode, b)
+				t.Errorf("concurrent: %d %s", code, b)
 			}
 		})
 	}
@@ -548,15 +583,11 @@ func testUploadRejects(t *testing.T) {
 				tc.digest = hex.EncodeToString(sum[:])
 			}
 			req.Header.Set("X-Expected-Sha256", tc.digest)
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer resp.Body.Close()
+			code, _, b := send(t, req)
 			var e struct{ Error client.Error }
-			_ = json.NewDecoder(resp.Body).Decode(&e)
-			if resp.StatusCode != tc.want || (tc.code != "" && e.Error.Code != tc.code) {
-				t.Fatalf("%d %s, want %d %s", resp.StatusCode, e.Error.Code, tc.want, tc.code)
+			_ = json.Unmarshal(b, &e)
+			if code != tc.want || (tc.code != "" && e.Error.Code != tc.code) {
+				t.Fatalf("%d %s, want %d %s", code, e.Error.Code, tc.want, tc.code)
 			}
 		})
 	}
@@ -567,36 +598,175 @@ func testWebhookRetry(t *testing.T) {
 	var mu sync.Mutex
 	var got []client.Event
 	var secrets []string
+	attempted, redelivered := make(chan struct{}), make(chan struct{})
 	hooks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) == 1 {
+			close(attempted)
 			http.Error(w, "synthetic outage", http.StatusServiceUnavailable)
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		defer mu.Unlock()
-		ev, err := client.VerifyWebhook(secrets, r.Header, body, time.Now())
+		ev, err := client.VerifyWebhook(secrets, r.Header, body, env.Clock.Now())
 		if err != nil {
 			t.Error(err)
 			http.Error(w, err.Error(), 400)
 			return
 		}
 		got = append(got, *ev)
+		if len(got) == 2 {
+			close(redelivered)
+		}
 	}))
 	defer hooks.Close()
 	c, creds := newApp(t, hooks.URL)
 	mu.Lock()
 	secrets = []string{creds.WebhookSecret}
 	mu.Unlock()
-	r := issued(t, c, "parallel", 1, time.Hour)
-	eventually(t, "first attempt", func() bool { return calls.Load() >= 1 })
-	if _, err := env.Store.(interface{ DB() *sql.DB }).DB().Exec(`UPDATE webhook_deliveries SET next_attempt_at = 0 WHERE request_id = '` + r.ID + `'`); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "redelivery", func() bool { mu.Lock(); defer mu.Unlock(); return len(got) == 2 })
+	r := issued(t, c, "parallel", 1)
+	await(t, attempted, "first attempt")
+	execSQL(t, `UPDATE webhook_deliveries SET next_attempt_at = 0 WHERE request_id = '`+r.ID+`'`)
+	await(t, redelivered, "redelivery")
 	mu.Lock()
 	defer mu.Unlock()
 	if got[0].Type != client.EventRequestIssued || got[0].Sequence != 1 || got[1].Type != client.EventSignerReady || got[1].Sequence != 2 {
 		t.Fatalf("%+v", got)
+	}
+	for i := range got {
+		if ev := &got[i]; ev.Request.Sequence != ev.Sequence {
+			t.Fatalf("%s payload has request.sequence %d, want %d", ev.Type, ev.Request.Sequence, ev.Sequence)
+		}
+	}
+	if s := got[0].Request.Signers[0].State; s != client.SignerWaiting {
+		t.Fatalf("request.issued snapshot shows signer %s, want waiting", s)
+	}
+	if s := got[1].Request.Signers[0].State; s != client.SignerReady {
+		t.Fatalf("signer.ready snapshot shows signer %s, want ready", s)
+	}
+}
+
+func testSignRequiresDocumentView(t *testing.T) {
+	c, _ := newApp(t, "")
+	r := issued(t, c, "parallel", 1)
+	b := testenv.NewBrowser(env.URL)
+	resp, err := b.Open(mustSession(t, c, r, "s1"))
+	status(t, resp, err, http.StatusSeeOther)
+	resp, err = b.Get("/c")
+	status(t, resp, err, http.StatusOK)
+	resp, err = b.Post("/c/code", nil)
+	status(t, resp, err, http.StatusSeeOther)
+	resp, err = b.Get("/c")
+	status(t, resp, err, http.StatusOK)
+	resp, err = b.Post("/c/verify", url.Values{"code": {env.Mailer.LastCode(email(r, "s1"))}})
+	status(t, resp, err, http.StatusSeeOther)
+	resp, err = b.Get("/c")
+	status(t, resp, err, http.StatusOK)
+	resp, err = b.Sign()
+	status(t, resp, err, http.StatusConflict)
+	if !strings.Contains(resp.Body, "Open the document before signing.") {
+		t.Fatal("missing explanation")
+	}
+	resp, err = b.Get("/c/document.pdf")
+	status(t, resp, err, http.StatusOK)
+	resp, err = b.Sign()
+	status(t, resp, err, http.StatusSeeOther)
+}
+
+func testSignerLockout(t *testing.T) {
+	c, _ := newApp(t, "")
+	r := issued(t, c, "parallel", 1)
+	for session := 0; session < 2; session++ {
+		b := testenv.NewBrowser(env.URL)
+		resp, err := b.Open(mustSession(t, c, r, "s1"))
+		status(t, resp, err, http.StatusSeeOther)
+		resp, err = b.Get("/c")
+		status(t, resp, err, http.StatusOK)
+		resp, err = b.Post("/c/code", nil)
+		status(t, resp, err, http.StatusSeeOther)
+		resp, err = b.Get("/c")
+		status(t, resp, err, http.StatusOK)
+		wrong := "000000"
+		if env.Mailer.LastCode(email(r, "s1")) == wrong {
+			wrong = "111111"
+		}
+		for i := 0; i < service.CodeAttempts; i++ {
+			resp, err = b.Post("/c/verify", url.Values{"code": {wrong}})
+			status(t, resp, err, http.StatusUnprocessableEntity)
+		}
+		if session == 1 {
+			resp, err = b.Get("/c")
+			status(t, resp, err, http.StatusOK)
+			if !strings.Contains(resp.Body, "Too many wrong codes were entered for this signature") {
+				t.Fatal("locked signer is not told")
+			}
+		}
+	}
+	_, err := session(c, r, "s1", origin+"/done")
+	apiStatus(t, err, http.StatusLocked, "signer_locked")
+}
+
+func testSessionCap(t *testing.T) {
+	c, _ := newApp(t, "")
+	r := issued(t, c, "parallel", 1)
+	for i := 0; i < 10; i++ {
+		mustSession(t, c, r, "s1")
+	}
+	_, err := session(c, r, "s1", origin+"/done")
+	apiStatus(t, err, http.StatusTooManyRequests, "too_many_sessions")
+}
+
+func testResponseHeaders(t *testing.T) {
+	_, creds := newApp(t, "")
+	for _, path := range []string{"/healthz", "/v1/signing-requests", "/c"} {
+		req, _ := http.NewRequest(http.MethodGet, env.URL+path, http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+creds.APIKey)
+		req.Header.Set("X-Request-Id", "synthetic-id.1")
+		_, h, _ := send(t, req)
+		for name, want := range map[string]string{
+			"X-Content-Type-Options":       "nosniff",
+			"Referrer-Policy":              "no-referrer",
+			"X-Frame-Options":              "DENY",
+			"Cross-Origin-Opener-Policy":   "same-origin",
+			"Cross-Origin-Resource-Policy": "same-origin",
+			"Cache-Control":                "no-store",
+			"X-Request-Id":                 "synthetic-id.1",
+		} {
+			if got := h.Get(name); got != want {
+				t.Errorf("%s %s: %q, want %q", path, name, got, want)
+			}
+		}
+		if h.Get("Permissions-Policy") == "" {
+			t.Errorf("%s: no Permissions-Policy", path)
+		}
+	}
+	req, _ := http.NewRequest(http.MethodGet, env.URL+"/healthz", http.NoBody)
+	req.Header.Set("X-Request-Id", "bad id with spaces")
+	if _, h, _ := send(t, req); h.Get("X-Request-Id") == "" || strings.Contains(h.Get("X-Request-Id"), " ") {
+		t.Errorf("unsafe request id echoed: %q", h.Get("X-Request-Id"))
+	}
+}
+
+func testCeremonyPolicy(t *testing.T) {
+	c, _ := newApp(t, "")
+	r := issued(t, c, "parallel", 1)
+	b := ready(t, c, r, "s1")
+	req, _ := http.NewRequest(http.MethodGet, env.URL+"/c", http.NoBody)
+	page, err := b.Get("/c")
+	status(t, page, err, http.StatusOK)
+	if strings.Contains(page.Body, "<style") || strings.Contains(page.Body, "<script") || strings.Contains(page.Body, " style=") {
+		t.Fatal("ceremony page has inline script or style")
+	}
+	_, h, _ := send(t, req)
+	csp := h.Get("Content-Security-Policy")
+	for _, want := range []string{"default-src 'none'", "frame-ancestors 'none'", "form-action 'self'", "base-uri 'none'", "style-src 'self'"} {
+		if !strings.Contains(csp, want) {
+			t.Errorf("CSP %q lacks %q", csp, want)
+		}
+	}
+	css, err := b.Get("/c/style.css")
+	status(t, css, err, http.StatusOK)
+	if !strings.Contains(css.Body, "--brand") {
+		t.Error("stylesheet lacks the brand color")
 	}
 }

@@ -32,7 +32,8 @@ func (s *Service) Finalize(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		if done, err := x.HasArtifacts(ctx, id); err != nil || done || r.State != client.StateCompleted {
+		done, err := x.HasArtifacts(ctx, id)
+		if err != nil || done || r.State != client.StateCompleted {
 			return err
 		}
 		a, err := x.Application(ctx, r.ApplicationID)
@@ -53,7 +54,7 @@ func (s *Service) Finalize(ctx context.Context, id string) error {
 		events = make([]evidence.Event, len(stored))
 		for i, e := range stored {
 			if err := json.Unmarshal(e.Raw, &events[i]); err != nil {
-				return err
+				return fmt.Errorf("decode event: %w", err)
 			}
 		}
 		appName, v = a.Name, view(r, d, false)

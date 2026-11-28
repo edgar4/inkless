@@ -38,7 +38,7 @@ type receiver struct {
 }
 
 func (rc *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	body, _ := io.ReadAll(r.Body)
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	ev, err := client.VerifyWebhook(rc.secrets, r.Header, body, time.Now())
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
@@ -107,23 +107,23 @@ func run(ctx context.Context, driver string, logf func(string, ...any)) error {
 	logf("request %s issued", req.ID)
 
 	for _, sg := range signers {
-		sess, err := c.CreateSession(ctx, req.ID, sg.Ref, client.CreateSession{
+		sess, sessErr := c.CreateSession(ctx, req.ID, sg.Ref, client.CreateSession{
 			Assertion: client.Assertion{Subject: "user-" + sg.Ref, Email: sg.Email, Method: "password", AuthenticatedAt: time.Now().Add(-time.Minute)},
 			ReturnURL: returnURL,
 		}, client.IdempotencyKey())
-		if err != nil {
-			return fmt.Errorf("session for %s: %w", sg.Ref, err)
+		if sessErr != nil {
+			return fmt.Errorf("session for %s: %w", sg.Ref, sessErr)
 		}
 		b := testenv.NewBrowser(env.URL)
-		r, err := b.Ready(sess.URL, env.Mailer, sg.Email)
-		if err != nil {
-			return err
+		r, readyErr := b.Ready(sess.URL, env.Mailer, sg.Email)
+		if readyErr != nil {
+			return readyErr
 		}
 		if r.Status != http.StatusOK || !strings.Contains(r.Body, `action="/c/sign"`) {
 			return fmt.Errorf("%s: review page not reached (status %d)", sg.Ref, r.Status)
 		}
-		if r, err = b.Sign(); err != nil {
-			return err
+		if r, readyErr = b.Sign(); readyErr != nil {
+			return readyErr
 		}
 		if r.Status != http.StatusSeeOther || !strings.HasPrefix(r.Location, returnURL+"?") {
 			return fmt.Errorf("%s: sign returned %d %q", sg.Ref, r.Status, r.Location)
@@ -138,8 +138,8 @@ func run(ctx context.Context, driver string, logf func(string, ...any)) error {
 		if req.State == client.StateCompleted && req.ArtifactsReady {
 			break
 		}
-		if err := sleep(ctx); err != nil {
-			return fmt.Errorf("waiting for artifacts: state %s: %w", req.State, err)
+		if waitErr := sleep(ctx); waitErr != nil {
+			return fmt.Errorf("waiting for artifacts: state %s: %w", req.State, waitErr)
 		}
 	}
 	final, err := c.Artifact(ctx, req.ID, "final.pdf")
@@ -169,12 +169,12 @@ func run(ctx context.Context, driver string, logf func(string, ...any)) error {
 		if n := len(events); n > 0 && events[n-1].Type == client.EventRequestCompleted {
 			break
 		}
-		if err := sleep(ctx); err != nil {
-			return fmt.Errorf("waiting for webhooks (%d received): %w", len(events), err)
+		if waitErr := sleep(ctx); waitErr != nil {
+			return fmt.Errorf("waiting for webhooks (%d received): %w", len(events), waitErr)
 		}
 	}
-	for i, ev := range events {
-		if ev.Sequence != int64(i+1) || ev.RequestID != req.ID {
+	for i := range events {
+		if ev := &events[i]; ev.Sequence != int64(i+1) || ev.RequestID != req.ID {
 			return fmt.Errorf("webhook %d: sequence %d for %s", i, ev.Sequence, ev.RequestID)
 		}
 	}
@@ -188,7 +188,7 @@ func run(ctx context.Context, driver string, logf func(string, ...any)) error {
 func sleep(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return fmt.Errorf("wait: %w", ctx.Err())
 	case <-time.After(50 * time.Millisecond):
 		return nil
 	}

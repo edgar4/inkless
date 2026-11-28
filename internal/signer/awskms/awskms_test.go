@@ -108,9 +108,9 @@ func TestRSA(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			f := &fakeClient{t: t, key: key, wantAl: c.al, hash: c.hash, pss: c.pss}
-			s, err := New(context.Background(), f, testKeyID)
-			if err != nil {
-				t.Fatal(err)
+			s, newErr := New(context.Background(), f, testKeyID)
+			if newErr != nil {
+				t.Fatal(newErr)
 			}
 			var digest []byte
 			if c.hash == crypto.SHA256 {
@@ -124,18 +124,18 @@ func TestRSA(t *testing.T) {
 			if c.pss {
 				opts = &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: c.hash}
 			}
-			sig, err := s.Sign(nil, digest, opts)
-			if err != nil {
-				t.Fatal(err)
+			sig, signErr := s.Sign(nil, digest, opts)
+			if signErr != nil {
+				t.Fatal(signErr)
 			}
 			pub := s.Public().(*rsa.PublicKey)
 			if c.pss {
-				err = rsa.VerifyPSS(pub, c.hash, digest, sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
+				signErr = rsa.VerifyPSS(pub, c.hash, digest, sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
 			} else {
-				err = rsa.VerifyPKCS1v15(pub, c.hash, digest, sig)
+				signErr = rsa.VerifyPKCS1v15(pub, c.hash, digest, sig)
 			}
-			if err != nil {
-				t.Fatal(err)
+			if signErr != nil {
+				t.Fatal(signErr)
 			}
 		})
 	}

@@ -28,18 +28,24 @@ type Timestamper interface {
 
 // Input is what a package needs besides evidence.json.
 type Input struct {
-	Original    []byte
-	Final       []byte
-	SealChain   []*x509.Certificate
-	KeyList     []byte
-	Signer      crypto.Signer
-	KeyID       string
+	// Original and Final are the PDFs stored as original.pdf and final.pdf.
+	Original []byte
+	Final    []byte
+	// SealChain is the seal certificate followed by its intermediates.
+	SealChain []*x509.Certificate
+	// KeyList is the signed key list stored as keys/keys.json.
+	KeyList []byte
+	// Signer signs evidence.json with ES256; KeyID is the kid in the JWS
+	// header and must appear in KeyList.
+	Signer crypto.Signer
+	KeyID  string
+	// Timestamper timestamps the evidence signature.
 	Timestamper Timestamper
 }
 
 // Build links ev's events, canonicalises it and assembles the package.
 // The caller fills ev.Document from the original and final PDFs.
-func Build(ctx context.Context, ev *evidence.Evidence, in Input) ([]byte, error) {
+func Build(ctx context.Context, ev *evidence.Evidence, in Input) ([]byte, error) { //nolint:gocritic // hugeParam: exported signature is used by other packages
 	ev.Format = evidence.Format
 	if err := Link(ev.Events); err != nil {
 		return nil, err
@@ -52,7 +58,7 @@ func Build(ctx context.Context, ev *evidence.Evidence, in Input) ([]byte, error)
 }
 
 // Assemble signs evidenceJSON, timestamps the JWS and zips the package.
-func Assemble(ctx context.Context, requestID string, evidenceJSON []byte, in Input) ([]byte, error) {
+func Assemble(ctx context.Context, requestID string, evidenceJSON []byte, in Input) ([]byte, error) { //nolint:gocritic // hugeParam: exported signature is used by other packages
 	if in.Signer == nil || in.Timestamper == nil || len(in.SealChain) == 0 || len(in.KeyList) == 0 {
 		return nil, errors.New("pack: signer, timestamper, seal chain and key list are required")
 	}
@@ -184,7 +190,7 @@ func SignJWS(s crypto.Signer, kid string, payload []byte) ([]byte, error) {
 	}
 	out, err := obj.DetachedCompactSerialize()
 	if err != nil {
-		return nil, fmt.Errorf("serialise JWS: %w", err)
+		return nil, fmt.Errorf("serialize JWS: %w", err)
 	}
 	return []byte(out), nil
 }

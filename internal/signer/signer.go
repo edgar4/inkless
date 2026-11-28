@@ -26,25 +26,33 @@ import (
 // Keys is everything the service signs with, plus the public trust data it
 // serves and uses for POST /v1/verify.
 type Keys struct {
-	Seal        crypto.Signer
-	SealChain   []*x509.Certificate
-	Evidence    crypto.Signer
+	// Seal signs the PDF seal; its public key is SealChain[0]'s.
+	Seal crypto.Signer
+	// SealChain is the seal certificate followed by its intermediates.
+	SealChain []*x509.Certificate
+	// Evidence signs evidence packages.
+	Evidence crypto.Signer
+	// EvidenceKID is the key-list ID of Evidence.
 	EvidenceKID string
 	// KeyList is the signed key list served at /.well-known/inkless/keys.json.
-	KeyList        []byte
+	KeyList []byte
+	// RootThumbprint is the thumbprint of the key that signed KeyList.
 	RootThumbprint string
-	SealRoots      *x509.CertPool
-	TSARoots       *x509.CertPool
+	// SealRoots and TSARoots are the trust anchors for the seal and timestamp
+	// chains; nil when none are published.
+	SealRoots, TSARoots *x509.CertPool
 	// DevTSA is set only for development keys.
 	DevTSA *devpki.Cert
 }
 
 // Published is the public key material stored in the database.
 type Published struct {
-	KeyList   []byte
+	// KeyList is the signed key list JSON.
+	KeyList []byte
+	// SealChain is the PEM seal certificate followed by its intermediates.
 	SealChain []byte
-	SealRoots []byte
-	TSARoots  []byte
+	// SealRoots and TSARoots are PEM trust anchors.
+	SealRoots, TSARoots []byte
 }
 
 const (
@@ -57,13 +65,16 @@ const (
 	devKID       = "dev-evidence-1"
 )
 
+const maxTxAttempts = 10
+
 func tx(ctx context.Context, st storage.Store, fn func(storage.Tx) error) error {
-	for {
-		err := st.Tx(ctx, fn)
-		if !errors.Is(err, storage.ErrConflict) {
+	var err error
+	for range maxTxAttempts {
+		if err = st.Tx(ctx, fn); !errors.Is(err, storage.ErrConflict) {
 			return err
 		}
 	}
+	return fmt.Errorf("transaction still conflicting after %d attempts: %w", maxTxAttempts, err)
 }
 
 // Secret returns the server secret used to hash signing codes, creating it
@@ -71,7 +82,7 @@ func tx(ctx context.Context, st storage.Store, fn func(storage.Tx) error) error 
 func Secret(ctx context.Context, st storage.Store) ([]byte, error) {
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("generate secret: %w", err)
 	}
 	var b []byte
 	err := tx(ctx, st, func(x storage.Tx) error {
@@ -106,7 +117,7 @@ func LoadPublished(ctx context.Context, st storage.Store) (*Published, error) {
 
 // Publish validates and stores key material. Nil fields keep their stored
 // value.
-func Publish(ctx context.Context, st storage.Store, p Published) error {
+func Publish(ctx context.Context, st storage.Store, p *Published) error {
 	if p.KeyList != nil {
 		if _, _, err := evidence.ParseKeyList(p.KeyList); err != nil {
 			return fmt.Errorf("key list: %w", err)
@@ -148,8 +159,8 @@ func Production(ctx context.Context, st storage.Store, k crypto.Signer) (*Keys, 
 		return nil, errors.New("the published seal certificate is not for the KMS key")
 	}
 	kl, _, _ := evidence.ParseKeyList(p.KeyList)
-	for _, e := range kl.Keys {
-		if e.ValidAt(time.Now()) == nil && SamePublic(e.PublicKey.Key, k.Public()) {
+	for i := range kl.Keys {
+		if e := &kl.Keys[i]; e.ValidAt(time.Now()) == nil && SamePublic(e.PublicKey.Key, k.Public()) {
 			keys.EvidenceKID = e.KID
 		}
 	}
@@ -202,8 +213,8 @@ func Dev(ctx context.Context, st storage.Store) (*Keys, error) {
 		return nil, err
 	}
 	var b devBundle
-	if err := json.Unmarshal(raw, &b); err != nil {
-		return nil, err
+	if err = json.Unmarshal(raw, &b); err != nil {
+		return nil, fmt.Errorf("parse dev keys: %w", err)
 	}
 	p, err := LoadPublished(ctx, st)
 	if err != nil {
@@ -263,7 +274,7 @@ func initDev(ctx context.Context, st storage.Store) error {
 	b.TSACert = CertPEM(pki.TSA.Cert)
 	raw, err := json.Marshal(b)
 	if err != nil {
-		return err
+		return fmt.Errorf("encode dev keys: %w", err)
 	}
 	return tx(ctx, st, func(x storage.Tx) error {
 		ok, err := x.InsertSetting(ctx, setDev, raw)
@@ -274,8 +285,8 @@ func initDev(ctx context.Context, st storage.Store) error {
 			setKeyList: k.KeyList, setSealChain: CertPEM(pki.Seal.Cert),
 			setSealRoots: CertPEM(pki.SealRoot.Cert), setTSARoots: CertPEM(pki.TSARoot.Cert),
 		} {
-			if err := x.PutSetting(ctx, name, v); err != nil {
-				return err
+			if putErr := x.PutSetting(ctx, name, v); putErr != nil {
+				return putErr
 			}
 		}
 		return nil
@@ -328,7 +339,7 @@ func ParseCerts(b []byte) ([]*x509.Certificate, error) {
 		}
 		c, err := x509.ParseCertificate(blk.Bytes)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("parse certificate: %w", err)
 		}
 		out = append(out, c)
 	}
@@ -361,7 +372,7 @@ func ParseKey(b []byte) (crypto.Signer, error) {
 	}
 	k, err := x509.ParsePKCS8PrivateKey(blk.Bytes)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parse private key: %w", err)
 	}
 	s, ok := k.(crypto.Signer)
 	if !ok {
@@ -374,7 +385,7 @@ func ParseKey(b []byte) (crypto.Signer, error) {
 func KeyPEM(k crypto.Signer) ([]byte, error) {
 	der, err := x509.MarshalPKCS8PrivateKey(k)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("encode private key: %w", err)
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
 }

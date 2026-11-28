@@ -7,11 +7,11 @@ info:
 
     **Authentication.** Every `/v1` request carries `Authorization: Bearer <api key>`. A missing or unknown key is `401 unauthorized`. Resources belong to the application that owns the key; another application's resource is `404 not_found`.
 
-    **Idempotency.** Every POST carries `Idempotency-Key` (1-255 characters, unique per application for 24 hours). A missing or over-long key is `400 idempotency_key_required`. A retry with the same key and the same method, path, `Content-Type`, `X-Expected-SHA256` and body returns the stored status and body with the header `Idempotent-Replayed: true`. This includes stored 4xx responses. The same key with a different request is `422 idempotency_key_reused`. A retry while the first request is still running is `409 idempotency_in_progress`. Responses with status 5xx are not stored and release the key. `POST /v1/verify` requires the header but stores nothing.
+    **Idempotency.** Every POST carries `Idempotency-Key` (1-255 characters, unique per application for 24 hours). A missing or over-long key is `400 idempotency_key_required`. A retry with the same key and the same method, path, `Content-Type`, `X-Expected-SHA256` and body returns the stored status and body with the header `Idempotent-Replayed: true`. This includes stored 4xx responses. The same key with a different request is `422 idempotency_key_reused`. A retry while the first request is still running is `409 idempotency_in_progress`. Responses with status 5xx or 409 are not stored and release the key, so the request can be retried. `POST /v1/verify` requires the header but stores nothing.
 
     **Errors.** The body is `{"error": {"code": "...", "message": "..."}}`. Codes are stable; messages are for people and may change. Any endpoint can also return `500 internal`, and a mutating endpoint `409 conflict` when concurrent changes keep winning (retry).
 
-    **Body limits.** JSON bodies are limited to 64 KiB, `POST /v1/verify` to 128 MiB and `POST /v1/documents` to the PDF size limit. A larger body is `413 body_too_large`.
+    **Body limits.** JSON bodies are limited to 64 KiB, `POST /v1/verify` to 64 MiB and `POST /v1/documents` to the PDF size limit. A larger body is `413 body_too_large`.
 
     **Caching.** API responses carry `Cache-Control: no-store`.
 
@@ -288,6 +288,16 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorBody" }
         "413": { $ref: "#/components/responses/BodyTooLarge" }
+        "423":
+          description: "`signer_locked`: too many wrong email codes were entered for this signer on this request, across all their sessions. No further sessions can be created."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
+        "429":
+          description: "`too_many_sessions`: at most 10 sessions can be created per signer per request"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
         "422":
           description: "`idempotency_key_reused`, `invalid_request` (incomplete assertion, or `authenticated_at` more than 5 minutes in the future), `assertion_email_mismatch`, `return_url_not_allowed`"
           content:
@@ -387,6 +397,11 @@ paths:
         "413": { $ref: "#/components/responses/BodyTooLarge" }
         "422":
           description: "`pdf_evidence_mismatch`: the pdf is not the package's `final.pdf`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
+        "504":
+          description: "`verify_timeout`: verification took longer than 30 seconds"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorBody" }
@@ -517,7 +532,7 @@ components:
               type: string
               examples: [invalid_request]
               description: |
-                One of: `unauthorized`, `idempotency_key_required`, `idempotency_key_reused`, `idempotency_in_progress`, `invalid_request`, `body_too_large`, `unsupported_media_type`, `document_digest_mismatch`, `pdf_too_large`, `pdf_malformed`, `pdf_encrypted`, `pdf_signed`, `pdf_too_many_pages`, `pdf_unsupported`, `not_found`, `invalid_state`, `request_not_open`, `request_expired`, `signer_not_ready`, `assertion_email_mismatch`, `return_url_not_allowed`, `artifacts_not_ready`, `pdf_evidence_mismatch`, `conflict`, `internal`.
+                One of: `unauthorized`, `idempotency_key_required`, `idempotency_key_reused`, `idempotency_in_progress`, `invalid_request`, `body_too_large`, `unsupported_media_type`, `document_digest_mismatch`, `pdf_too_large`, `pdf_malformed`, `pdf_encrypted`, `pdf_signed`, `pdf_too_many_pages`, `pdf_unsupported`, `not_found`, `invalid_state`, `request_not_open`, `request_expired`, `signer_not_ready`, `signer_locked`, `too_many_sessions`, `assertion_email_mismatch`, `return_url_not_allowed`, `artifacts_not_ready`, `pdf_evidence_mismatch`, `verify_timeout`, `conflict`, `internal`.
             message: { type: string }
     Document:
       type: object

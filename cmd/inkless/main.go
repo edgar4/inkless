@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,6 +17,8 @@ import (
 
 const usage = `usage:
   inkless serve
+  inkless version
+  inkless healthcheck
   inkless verify [-root T] [-keys FILE]... [-seal-ca FILE] [-tsa-ca FILE] [-json] FILE
   inkless apps create -name NAME [-origin URL]... [-webhook-url URL] [-color #rrggbb]
   inkless apps list
@@ -45,50 +46,79 @@ Exit status: 0 when no check failed, 1 when any check failed, 2 on usage errors.
 
 const maxInput = 256 << 20
 
+var version = "dev"
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+type usageError string
+
+func (u usageError) Error() string { return string(u) }
+
+var (
+	errUsage       = usageError("")
+	errCheckFailed = errors.New("verification failed")
+)
+
+func emit(w io.Writer, format string, a ...any) {
+	_, _ = fmt.Fprintf(w, format, a...)
+}
+
+func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {}
+	return fs
+}
+
 func run(args []string, stdout, stderr io.Writer) int {
-	var err error
+	err := dispatch(args, stdout, stderr)
+	var ue usageError
 	switch {
-	case len(args) > 0 && args[0] == "verify":
-		var code int
-		if code, err = runVerify(args[1:], stdout, stderr); err != nil {
-			fmt.Fprintf(stderr, "inkless: %v\n", err)
+	case errors.As(err, &ue) || errors.Is(err, flag.ErrHelp):
+		if ue != "" {
+			emit(stderr, "inkless: %s\n", ue)
 		}
-		return code
-	case len(args) == 1 && args[0] == "serve":
-		err = runServe(stderr)
-	case len(args) > 1 && args[0] == "apps":
-		err = runApps(args[1], args[2:], stdout, stderr)
-	case len(args) > 1 && args[0] == "keys":
-		err = runKeys(args[1], args[2:], stdout, stderr)
-	default:
-		err = errUsage
-	}
-	if errors.Is(err, errUsage) || errors.Is(err, flag.ErrHelp) {
-		fmt.Fprint(stderr, usage)
+		emit(stderr, "%s", usage)
 		return 2
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "inkless: %v\n", err)
+	case errors.Is(err, errCheckFailed):
+		return 1
+	case err != nil:
+		emit(stderr, "inkless: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-var errUsage = errors.New("usage")
+func dispatch(args []string, stdout, stderr io.Writer) error {
+	switch {
+	case len(args) > 0 && args[0] == "verify":
+		return runVerify(args[1:], stdout, stderr)
+	case len(args) == 1 && args[0] == "serve":
+		return runServe(stderr)
+	case len(args) == 1 && args[0] == "version":
+		if _, err := fmt.Fprintln(stdout, version); err != nil {
+			return fmt.Errorf("write version: %w", err)
+		}
+		return nil
+	case len(args) == 1 && args[0] == "healthcheck":
+		return runHealthcheck()
+	case len(args) > 1 && args[0] == "apps":
+		return runApps(args[1], args[2:], stdout, stderr)
+	case len(args) > 1 && args[0] == "keys":
+		return runKeys(args[1], args[2:], stdout, stderr)
+	}
+	return errUsage
+}
 
 type multi []string
 
 func (m *multi) String() string     { return strings.Join(*m, ",") }
 func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
 
-func runVerify(args []string, stdout, stderr io.Writer) (int, error) {
-	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(stderr, usage) }
+func runVerify(args []string, stdout, stderr io.Writer) error {
+	fs := newFlagSet("verify", stderr)
 	var opts verify.Options
 	var keys multi
 	var sealCA, tsaCA string
@@ -98,30 +128,26 @@ func runVerify(args []string, stdout, stderr io.Writer) (int, error) {
 	fs.StringVar(&sealCA, "seal-ca", "", "")
 	fs.StringVar(&tsaCA, "tsa-ca", "", "")
 	fs.BoolVar(&asJSON, "json", false, "")
-	if err := fs.Parse(args); err != nil {
-		return 2, nil
-	}
-	if fs.NArg() != 1 {
-		fs.Usage()
-		return 2, nil
+	if err := fs.Parse(args); err != nil || fs.NArg() != 1 {
+		return errUsage
 	}
 	for _, k := range keys {
 		b, err := readFile(k)
 		if err != nil {
-			return 2, err
+			return usageError(err.Error())
 		}
 		opts.KeyLists = append(opts.KeyLists, b)
 	}
 	var err error
 	if opts.SealRoots, err = loadPool(sealCA); err != nil {
-		return 2, err
+		return usageError(err.Error())
 	}
 	if opts.TSARoots, err = loadPool(tsaCA); err != nil {
-		return 2, err
+		return usageError(err.Error())
 	}
 	data, err := readFile(fs.Arg(0))
 	if err != nil {
-		return 2, err
+		return usageError(err.Error())
 	}
 
 	var r *verify.Report
@@ -131,32 +157,33 @@ func runVerify(args []string, stdout, stderr io.Writer) (int, error) {
 		r = verify.Package(data, opts)
 	}
 	if asJSON {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		err = enc.Encode(r)
+		err = printJSON(stdout, r)
 	} else {
 		err = r.WriteText(stdout)
 	}
 	if err != nil {
-		return 2, err
+		return fmt.Errorf("write report: %w", err)
 	}
 	if r.Failed() {
-		return 1, nil
+		return errCheckFailed
 	}
-	return 0, nil
+	return nil
 }
 
 func readFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // path is an operator-supplied CLI argument
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read file: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	b, err := io.ReadAll(io.LimitReader(f, maxInput+1))
-	if err == nil && len(b) > maxInput {
-		err = fmt.Errorf("%s exceeds %d bytes", path, maxInput)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	return b, err
+	if len(b) > maxInput {
+		return nil, fmt.Errorf("%s exceeds %d bytes", path, maxInput)
+	}
+	return b, nil
 }
 
 func loadPool(path string) (*x509.CertPool, error) {

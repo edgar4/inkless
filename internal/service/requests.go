@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/mail"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -28,16 +30,18 @@ func (s *Service) CreateDocument(ctx context.Context, app string, b []byte, expe
 	}
 	pages, err := pdf.Inspect(b, s.cfg.PDFLimits)
 	if err != nil {
-		code := map[error]string{
-			pdf.ErrTooLarge: "pdf_too_large", pdf.ErrEncrypted: "pdf_encrypted", pdf.ErrTooManyPages: "pdf_too_many_pages",
-			pdf.ErrSigned: "pdf_signed", pdf.ErrUnsealable: "pdf_unsupported",
-		}[err]
-		if code == "" {
-			code = "pdf_malformed"
-		}
-		status := 422
-		if err == pdf.ErrTooLarge {
-			status = 413
+		status, code := 422, "pdf_malformed"
+		switch {
+		case errors.Is(err, pdf.ErrTooLarge):
+			status, code = 413, "pdf_too_large"
+		case errors.Is(err, pdf.ErrEncrypted):
+			code = "pdf_encrypted"
+		case errors.Is(err, pdf.ErrTooManyPages):
+			code = "pdf_too_many_pages"
+		case errors.Is(err, pdf.ErrSigned):
+			code = "pdf_signed"
+		case errors.Is(err, pdf.ErrUnsealable):
+			code = "pdf_unsupported"
 		}
 		return nil, errf(status, code, "%v", err)
 	}
@@ -48,8 +52,8 @@ func (s *Service) CreateDocument(ctx context.Context, app string, b []byte, expe
 	return &client.Document{ID: d.ID, SHA256: d.SHA256, Size: d.Size, Pages: d.Pages}, nil
 }
 
-// CreateRequest stores a draft signing request.
-func (s *Service) CreateRequest(ctx context.Context, app string, in client.CreateSigningRequest) (*client.SigningRequest, error) {
+// CreateRequest stores a draft signing request. It fills defaults into in.
+func (s *Service) CreateRequest(ctx context.Context, app string, in *client.CreateSigningRequest) (*client.SigningRequest, error) {
 	now := s.now()
 	bad := func(f string, a ...any) error { return errf(422, "invalid_request", f, a...) }
 	if in.Routing != "parallel" && in.Routing != "sequential" {
@@ -166,6 +170,9 @@ func (s *Service) Revoke(ctx context.Context, app, id, reason string) (*client.S
 		if !t.open() {
 			return errf(409, "invalid_state", "only an issued or partially signed request can be revoked")
 		}
+		if !t.now.Before(t.r.ExpiresAt) {
+			return errExpired
+		}
 		t.r.RevokeReason = reason
 		return t.end(client.StateRevoked, client.EventRequestRevoked, map[string]string{"reason": reason})
 	})
@@ -175,6 +182,7 @@ func (s *Service) Revoke(ctx context.Context, app, id, reason string) (*client.S
 	return s.GetRequest(ctx, app, id)
 }
 
+// GetRequest returns the application's signing request id.
 func (s *Service) GetRequest(ctx context.Context, app, id string) (*client.SigningRequest, error) {
 	var v *client.SigningRequest
 	err := s.tx(ctx, func(x storage.Tx) error {
@@ -306,6 +314,7 @@ type rtx struct {
 	now    time.Time
 	events []evidence.Event
 	ids    []string
+	snaps  []storage.Request
 }
 
 // withRequest runs fn on request id (scoped to app unless app is empty) and
@@ -353,12 +362,15 @@ func (t *rtx) event(typ, signer string, data any) error {
 	if data != nil {
 		b, err := json.Marshal(data)
 		if err != nil {
-			return err
+			return fmt.Errorf("encode event data: %w", err)
 		}
 		raw = b
 	}
 	t.events = append(t.events, evidence.Event{Type: typ, At: t.now, Signer: signer, Data: raw})
 	t.ids = append(t.ids, newID("evt"))
+	snap := *t.r
+	snap.Signers = slices.Clone(t.r.Signers)
+	t.snaps = append(t.snaps, snap)
 	return nil
 }
 
@@ -416,13 +428,13 @@ func (t *rtx) finish() error {
 		e.Seq, e.PrevHash = r.Sequence+1, prev
 		raw, err := json.Marshal(e)
 		if err != nil {
-			return err
+			return fmt.Errorf("encode event: %w", err)
 		}
 		if e.Hash, err = evidence.EventHash(raw); err != nil {
-			return err
+			return fmt.Errorf("hash event: %w", err)
 		}
 		if raw, err = json.Marshal(e); err != nil {
-			return err
+			return fmt.Errorf("encode event: %w", err)
 		}
 		stored[i] = storage.Event{ID: t.ids[i], RequestID: r.ID, Seq: e.Seq, Type: e.Type, At: e.At, Raw: raw}
 		r.Sequence, prev = e.Seq, e.Hash
@@ -443,10 +455,11 @@ func (t *rtx) finish() error {
 	}
 	ds := make([]storage.Delivery, len(stored))
 	for i, e := range stored {
-		snap := view(r, d, e.Type == client.EventRequestCompleted)
-		payload, err := json.Marshal(client.Event{ID: e.ID, Type: e.Type, CreatedAt: e.At, RequestID: r.ID, ExternalRef: r.ExternalRef, Sequence: e.Seq, Request: *snap})
+		snap := &t.snaps[i]
+		snap.Sequence, snap.UpdatedAt = e.Seq, t.now
+		payload, err := json.Marshal(client.Event{ID: e.ID, Type: e.Type, CreatedAt: e.At, RequestID: r.ID, ExternalRef: r.ExternalRef, Sequence: e.Seq, Request: *view(snap, d, e.Type == client.EventRequestCompleted)})
 		if err != nil {
-			return err
+			return fmt.Errorf("encode webhook payload: %w", err)
 		}
 		ds[i] = storage.Delivery{
 			EventID: e.ID, ApplicationID: r.ApplicationID, RequestID: r.ID, Type: e.Type, Seq: e.Seq, Payload: payload,

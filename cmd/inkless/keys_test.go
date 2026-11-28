@@ -41,10 +41,10 @@ func write(t *testing.T, dir, name string, b []byte) string {
 	return p
 }
 
-func verifyExit(t *testing.T, trust []string, data []byte) (int, string) {
+func verifyExit(t *testing.T, trust []string, data []byte) (code int, output string) {
 	t.Helper()
 	var out bytes.Buffer
-	code := run(append(append([]string{"verify"}, trust...), write(t, t.TempDir(), "in", data)), &out, &out)
+	code = run(append(append([]string{"verify"}, trust...), write(t, t.TempDir(), "in", data)), &out, &out)
 	return code, out.String()
 }
 
@@ -127,11 +127,13 @@ func TestProductionKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys, err := signer.Production(ctx, st, kms)
-	st.Close()
+	if cerr := st.Close(); cerr != nil {
+		t.Fatal(cerr)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := signer.Production(ctx, mustStore(t), ecKey(t)); err == nil {
+	if _, perr := signer.Production(ctx, mustStore(t), ecKey(t)); perr == nil {
 		t.Fatal("accepted a KMS key that is not published")
 	}
 	env, err := testenv.StartWith(ctx, url, keys, pki.TSA)
@@ -157,7 +159,11 @@ func mustStore(t *testing.T) storage.Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { st.Close() })
+	t.Cleanup(func() {
+		if err := st.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	return st
 }
 

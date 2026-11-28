@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"mime"
 	"mime/quotedprintable"
@@ -16,9 +17,10 @@ import (
 	"time"
 )
 
-// SMTP sends mail through one relay. Plain smtp:// upgrades with STARTTLS
-// when the server offers it and refuses to send credentials otherwise;
-// smtps:// uses implicit TLS.
+// SMTP sends mail through one relay. Plain smtp:// requires STARTTLS and
+// smtps:// uses implicit TLS. Only a loopback relay, such as a development
+// mail catcher, may be used without TLS. Credentials are never sent without
+// TLS.
 type SMTP struct {
 	addr, host, from string
 	implicitTLS      bool
@@ -48,56 +50,86 @@ func ParseSMTP(raw, defaultFrom string) (*SMTP, error) {
 	return m, nil
 }
 
+// Send delivers msg through the relay. The dial, and the whole exchange, end
+// at ctx's deadline, or after a minute when ctx has none.
 func (m *SMTP) Send(ctx context.Context, msg Message) error {
-	d := net.Dialer{Timeout: 15 * time.Second}
-	var conn net.Conn
-	var err error
-	if m.implicitTLS {
-		conn, err = (&tls.Dialer{NetDialer: &d, Config: &tls.Config{ServerName: m.host}}).DialContext(ctx, "tcp", m.addr)
-	} else {
-		conn, err = d.DialContext(ctx, "tcp", m.addr)
-	}
+	conn, err := m.dial(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("mail: connect to relay: %w", err)
 	}
-	if dl, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
-	} else {
-		_ = conn.SetDeadline(time.Now().Add(time.Minute))
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(time.Minute)
+	}
+	if err = conn.SetDeadline(deadline); err != nil {
+		_ = conn.Close()
+		return fmt.Errorf("mail: set deadline: %w", err)
 	}
 	c, err := smtp.NewClient(conn, m.host)
 	if err != nil {
-		conn.Close()
-		return err
+		_ = conn.Close()
+		return fmt.Errorf("mail: smtp greeting: %w", err)
 	}
-	defer c.Close()
-	if ok, _ := c.Extension("STARTTLS"); ok && !m.implicitTLS {
-		if err := c.StartTLS(&tls.Config{ServerName: m.host}); err != nil {
-			return err
+	defer func() { _ = c.Close() }()
+	if deliverErr := m.deliver(c, msg); deliverErr != nil {
+		return deliverErr
+	}
+	if err = c.Quit(); err != nil {
+		return fmt.Errorf("mail: quit: %w", err)
+	}
+	return nil
+}
+
+func (m *SMTP) dial(ctx context.Context) (net.Conn, error) {
+	d := net.Dialer{Timeout: 15 * time.Second}
+	if m.implicitTLS {
+		return (&tls.Dialer{NetDialer: &d, Config: &tls.Config{ServerName: m.host, MinVersion: tls.VersionTLS12}}).DialContext(ctx, "tcp", m.addr) //nolint:wrapcheck // wrapped by Send
+	}
+	return d.DialContext(ctx, "tcp", m.addr) //nolint:wrapcheck // wrapped by Send
+}
+
+func (m *SMTP) deliver(c *smtp.Client, msg Message) error {
+	var err error
+	secure := m.implicitTLS
+	if ok, _ := c.Extension("STARTTLS"); ok && !secure {
+		if err = c.StartTLS(&tls.Config{ServerName: m.host, MinVersion: tls.VersionTLS12}); err != nil {
+			return fmt.Errorf("mail: starttls: %w", err)
 		}
+		secure = true
+	}
+	if !secure && !isLoopback(m.host) {
+		return errors.New("mail: relay does not offer STARTTLS; refusing to send without TLS")
 	}
 	if m.auth != nil {
-		if err := c.Auth(m.auth); err != nil {
-			return err
+		if err = c.Auth(m.auth); err != nil {
+			return fmt.Errorf("mail: auth: %w", err)
 		}
 	}
-	if err := c.Mail(m.from); err != nil {
-		return err
+	if err = c.Mail(m.from); err != nil {
+		return fmt.Errorf("mail: sender rejected: %w", err)
 	}
-	if err := c.Rcpt(msg.To); err != nil {
-		return err
+	if err = c.Rcpt(msg.To); err != nil {
+		return fmt.Errorf("mail: recipient rejected: %w", err)
 	}
 	w, err := c.Data()
 	if err != nil {
-		return err
+		return fmt.Errorf("mail: data: %w", err)
 	}
-	if _, err := w.Write(m.format(msg)); err != nil {
-		return err
+	if _, err = w.Write(m.format(msg)); err != nil {
+		return fmt.Errorf("mail: write body: %w", err)
 	}
-	if err := w.Close(); err != nil {
-		return err
+	if err = w.Close(); err != nil {
+		return fmt.Errorf("mail: finish body: %w", err)
 	}
-	return c.Quit()
+	return nil
+}
+
+func isLoopback(host string) bool {
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func (m *SMTP) format(msg Message) []byte {

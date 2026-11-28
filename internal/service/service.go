@@ -13,9 +13,12 @@ import (
 	"fmt"
 	"log/slog"
 	mrand "math/rand/v2"
+	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/edgar4/inkless/internal/mail"
@@ -27,38 +30,65 @@ import (
 )
 
 const (
-	LinkTTL       = 10 * time.Minute
-	CeremonyTTL   = 30 * time.Minute
-	CodeTTL       = 10 * time.Minute
-	CodeAttempts  = 5
-	CodeSends     = 3
-	MaxSigners    = 10
+	// LinkTTL is how long a signing link can be opened after it is created.
+	LinkTTL = 10 * time.Minute
+	// CeremonyTTL is how long an opened ceremony session stays valid.
+	CeremonyTTL = 30 * time.Minute
+	// CodeTTL is how long an emailed code can be entered.
+	CodeTTL = 10 * time.Minute
+	// CodeAttempts is the number of guesses allowed per code.
+	CodeAttempts = 5
+	// CodeSends is the number of codes that can be sent per session.
+	CodeSends = 3
+	// MaxSigners is the largest number of signers on one request.
+	MaxSigners = 10
+	// WebhookWindow is how long a webhook delivery is retried before it
+	// is marked failed.
 	WebhookWindow = 72 * time.Hour
+	// AssuranceCode is the assurance level that verifies the signer's email
+	// address with a one-time code.
 	AssuranceCode = "email_code"
 )
 
+// Config holds the service's dependencies and settings.
 type Config struct {
-	BaseURL   string
-	Secret    []byte
-	Keys      *signer.Keys
-	TSAURL    string
-	Mailer    mail.Mailer
+	// BaseURL is the public origin used in signing links.
+	BaseURL string
+	// Secret keys the HMAC that protects emailed codes.
+	Secret []byte
+	// Keys are the seal and evidence signing keys.
+	Keys *signer.Keys
+	// TSAURL is the RFC 3161 timestamp authority.
+	TSAURL string
+	// Mailer sends signing codes.
+	Mailer mail.Mailer
+	// PDFLimits bounds uploaded documents; zero uses pdf.DefaultLimits.
 	PDFLimits pdf.Limits
-	HTTP      *http.Client
-	Logger    *slog.Logger
+	// HTTP is the client for timestamp requests; zero uses a client with a
+	// 15 second timeout.
+	HTTP *http.Client
+	// Logger receives service logs; zero uses slog.Default.
+	Logger *slog.Logger
+	// Development lets webhooks reach loopback and link-local addresses.
+	// Production refuses them at dial time.
+	Development bool
 }
 
+// Service implements the signing workflow on a storage.Store.
 type Service struct {
 	db         storage.Store
 	cfg        Config
 	tsa        *tsa.Client
 	log        *slog.Logger
 	finalizing sync.Map
+	webhooks   *http.Client
+	backoff    backoff
 	// Now is the clock.
 	Now func() time.Time
 }
 
-func New(db storage.Store, cfg Config) *Service {
+// New returns a Service on db.
+func New(db storage.Store, cfg Config) *Service { //nolint:gocritic // hugeParam: Config is passed once at startup and the signature is public
 	if cfg.PDFLimits.MaxBytes == 0 {
 		cfg.PDFLimits = pdf.DefaultLimits
 	}
@@ -68,11 +98,12 @@ func New(db storage.Store, cfg Config) *Service {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	return &Service{db: db, cfg: cfg, tsa: &tsa.Client{URL: cfg.TSAURL, HTTP: cfg.HTTP}, log: cfg.Logger, Now: time.Now}
+	return &Service{db: db, cfg: cfg, tsa: &tsa.Client{URL: cfg.TSAURL, HTTP: cfg.HTTP}, log: cfg.Logger, webhooks: webhookClient(cfg.HTTP, cfg.Development), Now: time.Now}
 }
 
 func (s *Service) now() time.Time { return s.Now().UTC().Truncate(time.Microsecond) }
 
+// Keys returns the configured signing keys.
 func (s *Service) Keys() *signer.Keys { return s.cfg.Keys }
 
 // Error is an API error with a stable code.
@@ -104,6 +135,32 @@ func AsError(err error) *Error {
 		return errNotFound
 	}
 	return errf(500, "internal", "internal error")
+}
+
+type requestIDKey struct{}
+
+// WithRequestID returns ctx carrying a request id for log correlation.
+func WithRequestID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, requestIDKey{}, id)
+}
+
+// RequestID returns the request id in ctx, or "".
+func RequestID(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey{}).(string)
+	return id
+}
+
+// Logger returns the service's logger.
+func (s *Service) Logger() *slog.Logger { return s.log }
+
+// Report maps err like AsError and logs it server-side, with the request id
+// in ctx and the route, when it is not a deliberate service error.
+func (s *Service) Report(ctx context.Context, route string, err error) *Error {
+	e := AsError(err)
+	if e.Status >= 500 {
+		s.log.ErrorContext(ctx, "internal error", "request_id", RequestID(ctx), "route", route, "err", err)
+	}
+	return e
 }
 
 var idEnc = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
@@ -146,10 +203,88 @@ func (s *Service) tx(ctx context.Context, fn func(storage.Tx) error) error {
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(time.Duration(attempt) * time.Duration(1+mrand.IntN(5)) * time.Millisecond):
+			return fmt.Errorf("retry transaction: %w", ctx.Err())
+		case <-time.After(time.Duration(attempt) * time.Duration(1+mrand.IntN(5)) * time.Millisecond): //nolint:gosec // retry jitter, not security-sensitive
 		}
 	}
 }
 
 var _ pack.Timestamper = (*tsa.Client)(nil)
+
+const (
+	backoffBase = 5 * time.Second
+	backoffMax  = 10 * time.Minute
+)
+
+// backoff delays retries of background work on items that keep failing, so
+// one broken item does not hog every tick. It is in memory: a restart
+// retries immediately.
+type backoff struct {
+	mu sync.Mutex
+	m  map[string]backoffEntry
+}
+
+type backoffEntry struct {
+	failures int
+	next     time.Time
+}
+
+func (b *backoff) wait(key string, now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return now.Before(b.m[key].next)
+}
+
+func (b *backoff) fail(key string, now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.m == nil {
+		b.m = map[string]backoffEntry{}
+	}
+	e := b.m[key]
+	e.failures++
+	e.next = now.Add(min(backoffBase<<min(e.failures-1, 10), backoffMax))
+	b.m[key] = e
+}
+
+func (b *backoff) ok(key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.m, key)
+}
+
+func webhookClient(base *http.Client, development bool) *http.Client {
+	hc := *base
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if development {
+		return &hc
+	}
+	t, ok := base.Transport.(*http.Transport)
+	if !ok {
+		if base.Transport != nil {
+			return &hc
+		}
+		t, _ = http.DefaultTransport.(*http.Transport)
+	}
+	t = t.Clone()
+	t.Proxy = nil
+	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: refuseInternal}).DialContext
+	hc.Transport = t
+	return &hc
+}
+
+func refuseInternal(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("webhook address: %w", err)
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return fmt.Errorf("webhook address: %w", err)
+	}
+	ip = ip.Unmap()
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsInterfaceLocalMulticast() {
+		return errors.New("webhook address is not allowed")
+	}
+	return nil
+}

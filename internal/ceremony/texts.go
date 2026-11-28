@@ -52,6 +52,11 @@ var catalog = map[string]map[string]string{
 		"msg_bad_nonce":            "This form has expired. Reload the page.",
 		"msg_challenge_required":   "Verify the email code first.",
 		"msg_error":                "Something went wrong. Try again.",
+		"start_intro":              "You are about to review and sign a document.",
+		"start":                    "Start",
+		"closed_signer_locked":     "Too many wrong codes were entered for this signature. Contact the application that sent you here.",
+		"msg_signer_locked":        "Too many wrong codes were entered for this signature. Contact the application that sent you here.",
+		"msg_document_not_viewed":  "Open the document before signing.",
 	},
 	"pt-PT": {
 		"lang":                     "pt-PT",
@@ -104,6 +109,11 @@ var catalog = map[string]map[string]string{
 		"msg_bad_nonce":            "Este formulário expirou. Recarregue a página.",
 		"msg_challenge_required":   "Verifique primeiro o código enviado por email.",
 		"msg_error":                "Ocorreu um erro. Tente novamente.",
+		"start_intro":              "Vai rever e assinar um documento.",
+		"start":                    "Começar",
+		"closed_signer_locked":     "Foram introduzidos demasiados códigos errados para esta assinatura. Contacte a aplicação que o enviou para aqui.",
+		"msg_signer_locked":        "Foram introduzidos demasiados códigos errados para esta assinatura. Contacte a aplicação que o enviou para aqui.",
+		"msg_document_not_viewed":  "Abra o documento antes de assinar.",
 	},
 }
 

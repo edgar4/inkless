@@ -19,11 +19,13 @@ import (
 
 const signTimeout = 15 * time.Second
 
+// Client is the subset of the KMS API Signer uses.
 type Client interface {
 	Sign(ctx context.Context, params *kms.SignInput, optFns ...func(*kms.Options)) (*kms.SignOutput, error)
 	GetPublicKey(ctx context.Context, params *kms.GetPublicKeyInput, optFns ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error)
 }
 
+// Signer signs digests with a KMS asymmetric key.
 type Signer struct {
 	client Client
 	keyID  string
@@ -32,6 +34,8 @@ type Signer struct {
 
 var _ crypto.Signer = (*Signer)(nil)
 
+// New returns a Signer for keyID, reading its public key from c. The key must
+// be ECDSA or RSA.
 func New(ctx context.Context, c Client, keyID string) (*Signer, error) {
 	out, err := c.GetPublicKey(ctx, &kms.GetPublicKeyInput{KeyId: &keyID})
 	if err != nil {
@@ -49,6 +53,7 @@ func New(ctx context.Context, c Client, keyID string) (*Signer, error) {
 	return &Signer{client: c, keyID: keyID, pub: pub}, nil
 }
 
+// Open is New with a client built from the default AWS configuration.
 func Open(ctx context.Context, keyID string) (*Signer, error) {
 	cfg, err := config.LoadDefaultConfig(ctx)
 	if err != nil {
@@ -57,8 +62,12 @@ func Open(ctx context.Context, keyID string) (*Signer, error) {
 	return New(ctx, kms.NewFromConfig(cfg), keyID)
 }
 
+// Public returns the KMS key's public key.
 func (s *Signer) Public() crypto.PublicKey { return s.pub }
 
+// Sign signs digest in KMS with a 15 second timeout. The random source is
+// ignored. For RSA keys, opts selects PSS when it is a *rsa.PSSOptions and
+// PKCS #1 v1.5 otherwise.
 func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	alg, err := s.algorithm(opts)
 	if err != nil {
