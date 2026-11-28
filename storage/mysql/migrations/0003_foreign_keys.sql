@@ -1,0 +1,13 @@
+ALTER TABLE api_keys ADD CONSTRAINT fk_api_keys_application_id FOREIGN KEY (application_id) REFERENCES applications(id);
+ALTER TABLE webhook_secrets ADD CONSTRAINT fk_webhook_secrets_application_id FOREIGN KEY (application_id) REFERENCES applications(id);
+ALTER TABLE documents ADD CONSTRAINT fk_documents_application_id FOREIGN KEY (application_id) REFERENCES applications(id);
+ALTER TABLE signing_requests ADD CONSTRAINT fk_signing_requests_application_id FOREIGN KEY (application_id) REFERENCES applications(id);
+ALTER TABLE signing_requests ADD CONSTRAINT fk_signing_requests_document_id FOREIGN KEY (document_id) REFERENCES documents(id);
+ALTER TABLE signers ADD CONSTRAINT fk_signers_request_id FOREIGN KEY (request_id) REFERENCES signing_requests(id);
+ALTER TABLE events ADD CONSTRAINT fk_events_request_id FOREIGN KEY (request_id) REFERENCES signing_requests(id);
+ALTER TABLE webhook_deliveries ADD CONSTRAINT fk_webhook_deliveries_event_id FOREIGN KEY (event_id) REFERENCES events(id);
+ALTER TABLE webhook_deliveries ADD CONSTRAINT fk_webhook_deliveries_application_id FOREIGN KEY (application_id) REFERENCES applications(id);
+ALTER TABLE sessions ADD CONSTRAINT fk_sessions_request_id FOREIGN KEY (request_id) REFERENCES signing_requests(id);
+ALTER TABLE challenges ADD CONSTRAINT fk_challenges_session_id FOREIGN KEY (session_id) REFERENCES sessions(id);
+ALTER TABLE idempotency_keys ADD CONSTRAINT fk_idempotency_keys_application_id FOREIGN KEY (application_id) REFERENCES applications(id);
+ALTER TABLE artifacts ADD CONSTRAINT fk_artifacts_request_id FOREIGN KEY (request_id) REFERENCES signing_requests(id);

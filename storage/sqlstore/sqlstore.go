@@ -1,5 +1,5 @@
 // Package sqlstore implements storage.Store on database/sql. A driver
-// supplies a Dialect: its schema migrations and the few behaviours that
+// supplies a Dialect: its schema migrations and the few behaviors that
 // differ between databases. The SQL it issues is portable across SQLite,
 // PostgreSQL and MySQL; times are stored as Unix microseconds.
 package sqlstore
@@ -24,7 +24,7 @@ type Dialect struct {
 	// Migrations holds *.sql files applied in name order, each once.
 	// Statements are separated by ";" at the end of a line.
 	Migrations fs.FS
-	// Numbered placeholders ($1, $2, ...) instead of "?".
+	// Numbered selects numbered placeholders ($1, $2, ...) instead of "?".
 	Numbered bool
 	// InsertIgnore turns an INSERT into one that skips rows violating a
 	// unique constraint.
@@ -32,13 +32,15 @@ type Dialect struct {
 	// Conflict reports errors that mean a concurrent change won: unique
 	// violations, deadlocks, serialization failures, busy databases.
 	Conflict func(error) bool
-	// Lock, if set, serialises migrations across instances on conn.
+	// Lock, if set, serializes migrations across instances on conn. The
+	// returned unlock function releases the lock.
 	Lock func(ctx context.Context, conn *sql.Conn) (unlock func(), err error)
 }
 
 // IgnoreSuffix is InsertIgnore for databases with ON CONFLICT DO NOTHING.
 func IgnoreSuffix(insert string) string { return insert + " ON CONFLICT DO NOTHING" }
 
+// Store is a storage.Store backed by a database/sql database.
 type Store struct {
 	db *sql.DB
 	d  Dialect
@@ -53,7 +55,13 @@ func New(ctx context.Context, db *sql.DB, d Dialect) (*Store, error) {
 	return s, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+// Close closes the underlying database.
+func (s *Store) Close() error {
+	if err := s.db.Close(); err != nil {
+		return fmt.Errorf("close database: %w", err)
+	}
+	return nil
+}
 
 // DB returns the underlying database, for tests and tools.
 func (s *Store) DB() *sql.DB { return s.db }
@@ -61,47 +69,54 @@ func (s *Store) DB() *sql.DB { return s.db }
 func (s *Store) migrate(ctx context.Context) error {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("acquire connection: %w", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if s.d.Lock != nil {
-		unlock, err := s.d.Lock(ctx, conn)
-		if err != nil {
-			return err
+		unlock, lockErr := s.d.Lock(ctx, conn)
+		if lockErr != nil {
+			return lockErr
 		}
 		defer unlock()
 	}
-	if _, err := conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS inkless_migrations (name VARCHAR(255) PRIMARY KEY, applied_at BIGINT NOT NULL)`); err != nil {
-		return err
+	if _, err = conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS inkless_migrations (name VARCHAR(255) PRIMARY KEY, applied_at BIGINT NOT NULL)`); err != nil {
+		return fmt.Errorf("create migrations table: %w", err)
 	}
 	names, err := fs.Glob(s.d.Migrations, "*.sql")
 	if err != nil {
-		return err
+		return fmt.Errorf("list migrations: %w", err)
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		var n int
-		if err := conn.QueryRowContext(ctx, s.q(`SELECT COUNT(*) FROM inkless_migrations WHERE name = ?`), name).Scan(&n); err != nil {
-			return err
+		if err = s.applyMigration(ctx, conn, name); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
 		}
-		if n > 0 {
+	}
+	return nil
+}
+
+func (s *Store) applyMigration(ctx context.Context, conn *sql.Conn, name string) error {
+	var n int
+	if err := conn.QueryRowContext(ctx, s.q(`SELECT COUNT(*) FROM inkless_migrations WHERE name = ?`), name).Scan(&n); err != nil {
+		return fmt.Errorf("check applied: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	b, err := fs.ReadFile(s.d.Migrations, name)
+	if err != nil {
+		return fmt.Errorf("read: %w", err)
+	}
+	for _, stmt := range strings.Split(string(b), ";\n") {
+		if strings.TrimSpace(stmt) == "" {
 			continue
 		}
-		b, err := fs.ReadFile(s.d.Migrations, name)
-		if err != nil {
-			return err
+		if _, err = conn.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("execute: %w", err)
 		}
-		for _, stmt := range strings.Split(string(b), ";\n") {
-			if strings.TrimSpace(stmt) == "" {
-				continue
-			}
-			if _, err := conn.ExecContext(ctx, stmt); err != nil {
-				return fmt.Errorf("%s: %w", name, err)
-			}
-		}
-		if _, err := conn.ExecContext(ctx, s.q(`INSERT INTO inkless_migrations (name, applied_at) VALUES (?, ?)`), name, time.Now().UnixMicro()); err != nil {
-			return err
-		}
+	}
+	if _, err = conn.ExecContext(ctx, s.q(`INSERT INTO inkless_migrations (name, applied_at) VALUES (?, ?)`), name, time.Now().UnixMicro()); err != nil {
+		return fmt.Errorf("record: %w", err)
 	}
 	return nil
 }
@@ -123,16 +138,28 @@ func (s *Store) q(query string) string {
 	return b.String()
 }
 
+// Tx runs fn in one transaction. It rolls back when fn returns an error or
+// panics, and maps serialization failures, deadlocks and unique violations
+// to storage.ErrConflict, on commit as well.
 func (s *Store) Tx(ctx context.Context, fn func(storage.Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return fmt.Errorf("begin: %w", s.mapErr(err))
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	if err = fn(&txn{s: s, tx: tx}); err != nil {
 		return s.mapErr(err)
 	}
-	if err := fn(&txn{s: s, tx: tx}); err != nil {
-		_ = tx.Rollback()
-		return s.mapErr(err)
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", s.mapErr(err))
 	}
-	return s.mapErr(tx.Commit())
+	committed = true
+	return nil
 }
 
 func (s *Store) mapErr(err error) error {
@@ -140,7 +167,7 @@ func (s *Store) mapErr(err error) error {
 		return err
 	}
 	if s.d.Conflict != nil && s.d.Conflict(err) {
-		return fmt.Errorf("%w: %v", storage.ErrConflict, err)
+		return fmt.Errorf("%w: %w", storage.ErrConflict, err)
 	}
 	return err
 }
@@ -153,37 +180,57 @@ type txn struct {
 func (t *txn) exec(ctx context.Context, query string, args ...any) (int64, error) {
 	res, err := t.tx.ExecContext(ctx, t.s.q(query), args...)
 	if err != nil {
-		return 0, t.s.mapErr(err)
+		return 0, fmt.Errorf("exec: %w", t.s.mapErr(err))
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("rows affected: %w", err)
+	}
+	return n, nil
 }
 
 func (t *txn) row(ctx context.Context, query string, args ...any) *sql.Row {
 	return t.tx.QueryRowContext(ctx, t.s.q(query), args...)
 }
 
-func (t *txn) strings(ctx context.Context, query string, args ...any) ([]string, error) {
+func queryAll[T any](ctx context.Context, t *txn, scan func(*sql.Rows) (T, error), query string, args ...any) ([]T, error) {
 	rows, err := t.tx.QueryContext(ctx, t.s.q(query), args...)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query: %w", err)
 	}
-	defer rows.Close()
-	var out []string
+	defer func() { _ = rows.Close() }()
+	var out []T
 	for rows.Next() {
-		var v string
-		if err := rows.Scan(&v); err != nil {
-			return nil, err
+		v, scanErr := scan(rows)
+		if scanErr != nil {
+			return nil, scanErr
 		}
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate rows: %w", err)
+	}
+	return out, nil
+}
+
+func (t *txn) strings(ctx context.Context, query string, args ...any) ([]string, error) {
+	return queryAll(ctx, t, func(r *sql.Rows) (string, error) {
+		var v string
+		if err := r.Scan(&v); err != nil {
+			return "", fmt.Errorf("scan: %w", err)
+		}
+		return v, nil
+	}, query, args...)
 }
 
 func found(err error) error {
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, sql.ErrNoRows):
 		return storage.ErrNotFound
 	}
-	return err
+	return fmt.Errorf("query row: %w", err)
 }
 
 func one(n int64, err error) error {
@@ -214,13 +261,22 @@ func nut(v sql.NullInt64) *time.Time {
 
 type scanner interface{ Scan(...any) error }
 
+func encodeOrigins(origins []string) (string, error) {
+	b, err := json.Marshal(append([]string{}, origins...))
+	if err != nil {
+		return "", fmt.Errorf("encode allowed origins: %w", err)
+	}
+	return string(b), nil
+}
+
+//nolint:gocritic // hugeParam: signature fixed by storage.Tx
 func (t *txn) InsertApplication(ctx context.Context, a storage.Application) error {
-	origins, err := json.Marshal(append([]string{}, a.AllowedOrigins...))
+	origins, err := encodeOrigins(a.AllowedOrigins)
 	if err != nil {
 		return err
 	}
 	_, err = t.exec(ctx, `INSERT INTO applications (id, name, brand_color, webhook_url, allowed_origins, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		a.ID, a.Name, a.BrandColor, a.WebhookURL, string(origins), us(a.CreatedAt))
+		a.ID, a.Name, a.BrandColor, a.WebhookURL, origins, us(a.CreatedAt))
 	return err
 }
 
@@ -234,7 +290,10 @@ func scanApp(r scanner) (*storage.Application, error) {
 		return nil, found(err)
 	}
 	a.CreatedAt = ut(created)
-	return &a, json.Unmarshal([]byte(origins), &a.AllowedOrigins)
+	if err := json.Unmarshal([]byte(origins), &a.AllowedOrigins); err != nil {
+		return nil, fmt.Errorf("decode allowed origins: %w", err)
+	}
+	return &a, nil
 }
 
 func (t *txn) Application(ctx context.Context, id string) (*storage.Application, error) {
@@ -242,29 +301,23 @@ func (t *txn) Application(ctx context.Context, id string) (*storage.Application,
 }
 
 func (t *txn) Applications(ctx context.Context) ([]storage.Application, error) {
-	rows, err := t.tx.QueryContext(ctx, `SELECT `+appCols+` FROM applications ORDER BY created_at, id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []storage.Application
-	for rows.Next() {
-		a, err := scanApp(rows)
+	return queryAll(ctx, t, func(r *sql.Rows) (storage.Application, error) {
+		a, err := scanApp(r)
 		if err != nil {
-			return nil, err
+			return storage.Application{}, err
 		}
-		out = append(out, *a)
-	}
-	return out, rows.Err()
+		return *a, nil
+	}, `SELECT `+appCols+` FROM applications ORDER BY created_at, id`)
 }
 
+//nolint:gocritic // hugeParam: signature fixed by storage.Tx
 func (t *txn) UpdateApplication(ctx context.Context, a storage.Application) error {
-	origins, err := json.Marshal(append([]string{}, a.AllowedOrigins...))
+	origins, err := encodeOrigins(a.AllowedOrigins)
 	if err != nil {
 		return err
 	}
 	n, err := t.exec(ctx, `UPDATE applications SET name = ?, brand_color = ?, webhook_url = ?, allowed_origins = ? WHERE id = ?`,
-		a.Name, a.BrandColor, a.WebhookURL, string(origins), a.ID)
+		a.Name, a.BrandColor, a.WebhookURL, origins, a.ID)
 	if err == nil && n == 0 {
 		return storage.ErrNotFound
 	}
@@ -294,24 +347,17 @@ func (t *txn) InsertWebhookSecret(ctx context.Context, w storage.WebhookSecret) 
 }
 
 func (t *txn) WebhookSecrets(ctx context.Context, appID string, now time.Time) ([]storage.WebhookSecret, error) {
-	rows, err := t.tx.QueryContext(ctx, t.s.q(`SELECT secret, created_at, expires_at FROM webhook_secrets
-		WHERE application_id = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at, secret`), appID, us(now))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []storage.WebhookSecret
-	for rows.Next() {
+	return queryAll(ctx, t, func(r *sql.Rows) (storage.WebhookSecret, error) {
 		w := storage.WebhookSecret{ApplicationID: appID}
 		var created int64
 		var exp sql.NullInt64
-		if err := rows.Scan(&w.Secret, &created, &exp); err != nil {
-			return nil, err
+		if err := r.Scan(&w.Secret, &created, &exp); err != nil {
+			return w, fmt.Errorf("scan: %w", err)
 		}
 		w.CreatedAt, w.ExpiresAt = ut(created), nut(exp)
-		out = append(out, w)
-	}
-	return out, rows.Err()
+		return w, nil
+	}, `SELECT secret, created_at, expires_at FROM webhook_secrets
+		WHERE application_id = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at, secret`, appID, us(now))
 }
 
 func (t *txn) ExpireWebhookSecrets(ctx context.Context, appID string, at time.Time) error {
@@ -319,6 +365,7 @@ func (t *txn) ExpireWebhookSecrets(ctx context.Context, appID string, at time.Ti
 	return err
 }
 
+//nolint:gocritic // hugeParam: signature fixed by storage.Tx
 func (t *txn) InsertDocument(ctx context.Context, d storage.Document, content []byte) error {
 	_, err := t.exec(ctx, `INSERT INTO documents (id, application_id, sha256, size, pages, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		d.ID, d.ApplicationID, d.SHA256, d.Size, d.Pages, content, us(d.CreatedAt))
@@ -330,8 +377,11 @@ func (t *txn) Document(ctx context.Context, id string) (*storage.Document, error
 	var created int64
 	err := t.row(ctx, `SELECT id, application_id, sha256, size, pages, created_at FROM documents WHERE id = ?`, id).
 		Scan(&d.ID, &d.ApplicationID, &d.SHA256, &d.Size, &d.Pages, &created)
+	if err != nil {
+		return nil, found(err)
+	}
 	d.CreatedAt = ut(created)
-	return &d, found(err)
+	return &d, nil
 }
 
 func (t *txn) DocumentContent(ctx context.Context, id string) ([]byte, error) {
@@ -361,31 +411,37 @@ func (t *txn) InsertRequest(ctx context.Context, r *storage.Request) error {
 
 func (t *txn) Request(ctx context.Context, id string) (*storage.Request, error) {
 	var r storage.Request
-	var expires, created, updated int64
-	var issued, ended sql.NullInt64
-	err := t.row(ctx, `SELECT id, application_id, document_id, state, routing, assurance, consent_version, locale, expires_at, external_ref,
-		metadata, sequence, last_hash, revoke_reason, created_at, updated_at, issued_at, ended_at, version FROM signing_requests WHERE id = ?`, id).Scan(
-		&r.ID, &r.ApplicationID, &r.DocumentID, &r.State, &r.Routing, &r.Assurance, &r.ConsentVersion, &r.Locale, &expires, &r.ExternalRef,
-		&r.Metadata, &r.Sequence, &r.LastHash, &r.RevokeReason, &created, &updated, &issued, &ended, &r.Version)
-	if err != nil {
-		return nil, found(err)
-	}
-	r.ExpiresAt, r.CreatedAt, r.UpdatedAt, r.IssuedAt, r.EndedAt = ut(expires), ut(created), ut(updated), nut(issued), nut(ended)
-	rows, err := t.tx.QueryContext(ctx, t.s.q(`SELECT ref, name, email, ord, state, signed_at, declined_at, decline_reason FROM signers WHERE request_id = ? ORDER BY ord, ref`), id)
+	seen := false
+	_, err := queryAll(ctx, t, func(rows *sql.Rows) (struct{}, error) {
+		var expires, created, updated int64
+		var issued, ended, signed, declined, order sql.NullInt64
+		var ref, name, email, state, reason sql.NullString
+		if scanErr := rows.Scan(
+			&r.ID, &r.ApplicationID, &r.DocumentID, &r.State, &r.Routing, &r.Assurance, &r.ConsentVersion, &r.Locale, &expires, &r.ExternalRef,
+			&r.Metadata, &r.Sequence, &r.LastHash, &r.RevokeReason, &created, &updated, &issued, &ended, &r.Version,
+			&ref, &name, &email, &order, &state, &signed, &declined, &reason); scanErr != nil {
+			return struct{}{}, fmt.Errorf("scan: %w", scanErr)
+		}
+		seen = true
+		r.ExpiresAt, r.CreatedAt, r.UpdatedAt, r.IssuedAt, r.EndedAt = ut(expires), ut(created), ut(updated), nut(issued), nut(ended)
+		if ref.Valid {
+			r.Signers = append(r.Signers, storage.Signer{
+				Ref: ref.String, Name: name.String, Email: email.String, Order: int(order.Int64),
+				State: state.String, SignedAt: nut(signed), DeclinedAt: nut(declined), DeclineReason: reason.String,
+			})
+		}
+		return struct{}{}, nil
+	}, `SELECT r.id, r.application_id, r.document_id, r.state, r.routing, r.assurance, r.consent_version, r.locale, r.expires_at, r.external_ref,
+		r.metadata, r.sequence, r.last_hash, r.revoke_reason, r.created_at, r.updated_at, r.issued_at, r.ended_at, r.version,
+		s.ref, s.name, s.email, s.ord, s.state, s.signed_at, s.declined_at, s.decline_reason
+		FROM signing_requests r LEFT JOIN signers s ON s.request_id = r.id WHERE r.id = ? ORDER BY s.ord, s.ref`, id)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var sg storage.Signer
-		var signed, declined sql.NullInt64
-		if err := rows.Scan(&sg.Ref, &sg.Name, &sg.Email, &sg.Order, &sg.State, &signed, &declined, &sg.DeclineReason); err != nil {
-			return nil, err
-		}
-		sg.SignedAt, sg.DeclinedAt = nut(signed), nut(declined)
-		r.Signers = append(r.Signers, sg)
+	if !seen {
+		return nil, storage.ErrNotFound
 	}
-	return &r, rows.Err()
+	return &r, nil
 }
 
 func (t *txn) UpdateRequest(ctx context.Context, r *storage.Request) error {
@@ -430,26 +486,20 @@ func (t *txn) InsertEvents(ctx context.Context, events []storage.Event) error {
 }
 
 func (t *txn) Events(ctx context.Context, requestID string) ([]storage.Event, error) {
-	rows, err := t.tx.QueryContext(ctx, t.s.q(`SELECT id, seq, type, at, raw FROM events WHERE request_id = ? ORDER BY seq`), requestID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []storage.Event
-	for rows.Next() {
+	return queryAll(ctx, t, func(r *sql.Rows) (storage.Event, error) {
 		e := storage.Event{RequestID: requestID}
 		var at int64
-		if err := rows.Scan(&e.ID, &e.Seq, &e.Type, &at, &e.Raw); err != nil {
-			return nil, err
+		if err := r.Scan(&e.ID, &e.Seq, &e.Type, &at, &e.Raw); err != nil {
+			return e, fmt.Errorf("scan: %w", err)
 		}
 		e.At = ut(at)
-		out = append(out, e)
-	}
-	return out, rows.Err()
+		return e, nil
+	}, `SELECT id, seq, type, at, raw FROM events WHERE request_id = ? ORDER BY seq`, requestID)
 }
 
 func (t *txn) InsertDeliveries(ctx context.Context, ds []storage.Delivery) error {
-	for _, d := range ds {
+	for i := range ds {
+		d := &ds[i]
 		if _, err := t.exec(ctx, `INSERT INTO webhook_deliveries (event_id, application_id, request_id, type, seq, payload, attempts,
 			next_attempt_at, created_at, delivered_at, failed_at, last_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			d.EventID, d.ApplicationID, d.RequestID, d.Type, d.Seq, d.Payload, d.Attempts, us(d.NextAttemptAt), us(d.CreatedAt),
@@ -463,24 +513,17 @@ func (t *txn) InsertDeliveries(ctx context.Context, ds []storage.Delivery) error
 const deliveryCols = `event_id, application_id, request_id, type, seq, payload, attempts, next_attempt_at, created_at, delivered_at, failed_at, last_error`
 
 func (t *txn) deliveries(ctx context.Context, query string, args ...any) ([]storage.Delivery, error) {
-	rows, err := t.tx.QueryContext(ctx, t.s.q(query), args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []storage.Delivery
-	for rows.Next() {
+	return queryAll(ctx, t, func(r *sql.Rows) (storage.Delivery, error) {
 		var d storage.Delivery
 		var next, created int64
 		var delivered, failed sql.NullInt64
-		if err := rows.Scan(&d.EventID, &d.ApplicationID, &d.RequestID, &d.Type, &d.Seq, &d.Payload, &d.Attempts, &next, &created,
+		if err := r.Scan(&d.EventID, &d.ApplicationID, &d.RequestID, &d.Type, &d.Seq, &d.Payload, &d.Attempts, &next, &created,
 			&delivered, &failed, &d.LastError); err != nil {
-			return nil, err
+			return d, fmt.Errorf("scan: %w", err)
 		}
 		d.NextAttemptAt, d.CreatedAt, d.DeliveredAt, d.FailedAt = ut(next), ut(created), nut(delivered), nut(failed)
-		out = append(out, d)
-	}
-	return out, rows.Err()
+		return d, nil
+	}, query, args...)
 }
 
 func (t *txn) DueDeliveries(ctx context.Context, now time.Time, limit int) ([]storage.Delivery, error) {
@@ -579,6 +622,7 @@ func (t *txn) UpdateChallenge(ctx context.Context, c *storage.Challenge) error {
 	return err
 }
 
+//nolint:gocritic // hugeParam: signature fixed by storage.Tx
 func (t *txn) InsertIdempotency(ctx context.Context, k storage.Idempotency) (bool, error) {
 	n, err := t.exec(ctx, t.s.d.InsertIgnore(`INSERT INTO idempotency_keys (application_id, idem_key, request_hash, status, response, created_at) VALUES (?, ?, ?, ?, ?, ?)`),
 		k.ApplicationID, k.Key, k.RequestHash, k.Status, k.Response, us(k.CreatedAt))
@@ -590,8 +634,11 @@ func (t *txn) Idempotency(ctx context.Context, appID, key string) (*storage.Idem
 	var created int64
 	err := t.row(ctx, `SELECT request_hash, status, response, created_at FROM idempotency_keys WHERE application_id = ? AND idem_key = ?`, appID, key).
 		Scan(&k.RequestHash, &k.Status, &k.Response, &created)
+	if err != nil {
+		return nil, found(err)
+	}
 	k.CreatedAt = ut(created)
-	return &k, found(err)
+	return &k, nil
 }
 
 func (t *txn) CompleteIdempotency(ctx context.Context, appID, key string, status int, response []byte) error {
@@ -609,6 +656,7 @@ func (t *txn) PruneIdempotency(ctx context.Context, before time.Time) error {
 	return err
 }
 
+//nolint:gocritic // hugeParam: signature fixed by storage.Tx
 func (t *txn) InsertArtifacts(ctx context.Context, a storage.Artifacts) error {
 	_, err := t.exec(ctx, t.s.d.InsertIgnore(`INSERT INTO artifacts (request_id, final_pdf, evidence, created_at) VALUES (?, ?, ?, ?)`),
 		a.RequestID, a.FinalPDF, a.Evidence, us(a.CreatedAt))
@@ -619,14 +667,17 @@ func (t *txn) Artifacts(ctx context.Context, requestID string) (*storage.Artifac
 	a := storage.Artifacts{RequestID: requestID}
 	var created int64
 	err := t.row(ctx, `SELECT final_pdf, evidence, created_at FROM artifacts WHERE request_id = ?`, requestID).Scan(&a.FinalPDF, &a.Evidence, &created)
+	if err != nil {
+		return nil, found(err)
+	}
 	a.CreatedAt = ut(created)
-	return &a, found(err)
+	return &a, nil
 }
 
 func (t *txn) HasArtifacts(ctx context.Context, requestID string) (bool, error) {
 	var n int
 	err := t.row(ctx, `SELECT COUNT(*) FROM artifacts WHERE request_id = ?`, requestID).Scan(&n)
-	return n > 0, err
+	return n > 0, found(err)
 }
 
 func (t *txn) Setting(ctx context.Context, name string) ([]byte, error) {

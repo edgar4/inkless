@@ -3,11 +3,37 @@
 // themselves from init, as database/sql drivers do; import them for their
 // side effect (for example storage/sqlite).
 //
-// Drivers must implement optimistic concurrency: updates of requests,
-// sessions, challenges and webhook deliveries succeed only when the stored
-// version (or the stated previous value) is unchanged, and fail with
-// ErrConflict otherwise. Uniqueness of ids, event sequence numbers and
-// idempotency keys comes from unique constraints.
+// # Stability
+//
+// This package is for driver authors and the Inkless service itself. The
+// Store and Tx interfaces and the record types are not a stable API: they
+// change whenever the service needs new queries, and may change incompatibly
+// until v1. Applications should talk to Inkless through its HTTP API and the
+// client package, not through this package.
+//
+// # Concurrency contract
+//
+// A Store is safe for concurrent use by multiple goroutines. Every read and
+// write goes through Store.Tx, which runs one function in one database
+// transaction; concurrent Tx calls are independent and the contract does not
+// rely on a particular isolation level.
+//
+// A Tx value is valid only inside the function it is passed to and must be
+// used by one goroutine at a time. Records are plain values: the store keeps
+// no reference to a record after a call returns, and returned records are not
+// shared with other callers.
+//
+// Writes that change an existing request, session or challenge use optimistic
+// concurrency. The record carries a Version that the update compares with the
+// stored one; on a match the update is written and the Version of the record
+// passed in is incremented, on a mismatch the call returns ErrConflict and
+// nothing is written. Delivery updates compare the stored NextAttemptAt
+// instead. Insertions of ids, event sequence numbers and idempotency keys
+// rely on unique constraints, and a violation may also surface as ErrConflict.
+// After ErrConflict the caller must discard its records and retry the whole
+// transaction from fresh reads. Tx rolls back when the function returns an
+// error, and ErrConflict and ErrNotFound are returned so that errors.Is
+// matches them.
 package storage
 
 import (
@@ -31,17 +57,24 @@ var (
 // DefaultURL is used when no database URL is configured.
 const DefaultURL = "sqlite:inkless.db"
 
-// Store is a database holding Inkless state.
+// Store is a database holding Inkless state. It is safe for concurrent use.
 type Store interface {
-	// Tx runs fn in one transaction and commits when fn returns nil.
-	// Every read and write happens through a Tx. Calls must not nest.
+	// Tx runs fn in one transaction and commits when fn returns nil; if fn
+	// returns an error the transaction is rolled back and the error is
+	// returned. Every read and write happens through a Tx. Calls must not
+	// nest. The Tx must not be used after fn returns or from other
+	// goroutines while fn runs. fn may be retried by the caller after
+	// ErrConflict, so it must not have effects outside the transaction that
+	// cannot be repeated.
 	Tx(ctx context.Context, fn func(Tx) error) error
+	// Close releases the store's resources. No Tx may be running.
 	Close() error
 }
 
 // Tx is the set of operations available inside a transaction. Methods
 // returning a single record return ErrNotFound when it does not exist.
 type Tx interface {
+	// InsertApplication stores a new application.
 	InsertApplication(ctx context.Context, a Application) error
 	Application(ctx context.Context, id string) (*Application, error)
 	Applications(ctx context.Context) ([]Application, error)
@@ -126,41 +159,60 @@ type Tx interface {
 	PutSetting(ctx context.Context, name string, value []byte) error
 }
 
+// Application is a client of the service that creates signing requests.
 type Application struct {
-	ID             string
-	Name           string
-	BrandColor     string
-	WebhookURL     string
+	ID   string
+	Name string
+	// BrandColor is the color of the signing pages, as a CSS hex value.
+	BrandColor string
+	// WebhookURL is where events are delivered; empty disables webhooks.
+	WebhookURL string
+	// AllowedOrigins are the origins a session's ReturnURL may point to.
 	AllowedOrigins []string
 	CreatedAt      time.Time
 }
 
+// APIKey is a credential of an application. Only a hash of the key is stored.
 type APIKey struct {
+	// Hash is the digest of the secret key; the key itself is never stored.
 	Hash          []byte
 	ApplicationID string
 	CreatedAt     time.Time
 }
 
+// WebhookSecret is a secret that signs an application's webhooks. During
+// rotation an application has several, and events are signed with all of the
+// unexpired ones.
 type WebhookSecret struct {
 	ApplicationID string
-	Secret        string
-	CreatedAt     time.Time
-	ExpiresAt     *time.Time
+	// Secret is the "whsec_<base64>" value.
+	Secret    string
+	CreatedAt time.Time
+	// ExpiresAt is nil while the secret is current.
+	ExpiresAt *time.Time
 }
 
+// Document is the metadata of an uploaded PDF; its bytes are stored and read
+// separately by InsertDocument and DocumentContent.
 type Document struct {
 	ID            string
 	ApplicationID string
-	SHA256        string
-	Size          int64
-	Pages         int
-	CreatedAt     time.Time
+	// SHA256 is the lowercase hex SHA-256 of the PDF.
+	SHA256 string
+	// Size is the PDF size in bytes.
+	Size      int64
+	Pages     int
+	CreatedAt time.Time
 }
 
+// Signer is a signer of a Request. UpdateRequest writes State, SignedAt,
+// DeclinedAt and DeclineReason; the other fields are fixed at insertion.
 type Signer struct {
-	Ref           string
-	Name          string
-	Email         string
+	// Ref is unique within its request.
+	Ref   string
+	Name  string
+	Email string
+	// Order is the signing position for sequential routing.
 	Order         int
 	State         string
 	SignedAt      *time.Time
@@ -168,99 +220,151 @@ type Signer struct {
 	DeclineReason string
 }
 
+// Request is a signing request with its signers.
 type Request struct {
-	ID             string
-	ApplicationID  string
-	DocumentID     string
+	ID            string
+	ApplicationID string
+	DocumentID    string
+	// State is the request state, such as "draft" or "completed".
 	State          string
 	Routing        string
 	Assurance      string
 	ConsentVersion string
 	Locale         string
 	ExpiresAt      time.Time
-	ExternalRef    string
-	Metadata       []byte
-	Sequence       int64
-	LastHash       string
-	RevokeReason   string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	IssuedAt       *time.Time
-	EndedAt        *time.Time
+	// ExternalRef is the application's reference; empty when not given.
+	ExternalRef string
+	// Metadata is the application's JSON object, stored as given.
+	Metadata []byte
+	// Sequence is the Seq of the latest Event; 0 for drafts.
+	Sequence int64
+	// LastHash is the hash of the latest Event, which the next Event chains to.
+	LastHash     string
+	RevokeReason string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	IssuedAt     *time.Time
+	EndedAt      *time.Time
 	// Signers are ordered by (Order, Ref).
 	Signers []Signer
+	// Version is the optimistic-concurrency counter: 1 after InsertRequest
+	// and incremented by each successful UpdateRequest. See the package
+	// documentation.
 	Version int64
 }
 
+// Event is an entry of a request's hash-chained event log. Events are only
+// inserted, never updated.
 type Event struct {
 	ID        string
 	RequestID string
-	Seq       int64
-	Type      string
-	At        time.Time
-	Raw       []byte
+	// Seq is unique per request and starts at 1.
+	Seq  int64
+	Type string
+	At   time.Time
+	// Raw is the event's JSON exactly as hashed into the evidence chain.
+	Raw []byte
 }
 
+// Delivery is a webhook event queued for delivery to an application. A
+// delivery is pending until DeliveredAt or FailedAt is set.
 type Delivery struct {
 	EventID       string
 	ApplicationID string
 	RequestID     string
 	Type          string
-	Seq           int64
-	Payload       []byte
-	Attempts      int
+	// Seq is the event's sequence number; deliveries of one request are sent
+	// in this order.
+	Seq int64
+	// Payload is the JSON request body.
+	Payload  []byte
+	Attempts int
+	// NextAttemptAt is when the next attempt is due. It doubles as the
+	// concurrency token of UpdateDelivery.
 	NextAttemptAt time.Time
 	CreatedAt     time.Time
 	DeliveredAt   *time.Time
-	FailedAt      *time.Time
-	LastError     string
+	// FailedAt is set when retries are exhausted.
+	FailedAt  *time.Time
+	LastError string
 }
 
+// Session is a signing ceremony for one signer.
 type Session struct {
-	ID                string
-	TokenHash         []byte
-	RequestID         string
-	SignerRef         string
-	Assertion         []byte
-	ReturnURL         string
-	Nonce             string
-	CreatedAt         time.Time
-	LinkExpiresAt     time.Time
-	OpenedAt          *time.Time
-	BrowserHash       []byte
+	ID string
+	// TokenHash is the digest of the one-use link token; the token itself is
+	// not stored.
+	TokenHash []byte
+	RequestID string
+	SignerRef string
+	// Assertion is the application's JSON assertion about the signer.
+	Assertion []byte
+	ReturnURL string
+	Nonce     string
+	CreatedAt time.Time
+	// LinkExpiresAt is when the link stops working if unopened.
+	LinkExpiresAt time.Time
+	// OpenedAt is set when the signer first opened the link.
+	OpenedAt *time.Time
+	// BrowserHash is the digest of the secret that binds the session to the
+	// browser that opened it.
+	BrowserHash []byte
+	// CeremonyExpiresAt is when an opened session must be finished by.
 	CeremonyExpiresAt *time.Time
-	IP                string
-	UserAgent         string
-	CodeSends         int
-	Outcome           string
-	OutcomeAt         *time.Time
-	Version           int64
+	// IP and UserAgent are the signer's, captured when the session is opened.
+	IP        string
+	UserAgent string
+	// CodeSends counts the verification codes sent.
+	CodeSends int
+	// Outcome is empty while the session is open, then the final result such
+	// as "signed" or "declined", with OutcomeAt.
+	Outcome   string
+	OutcomeAt *time.Time
+	// Version is the optimistic-concurrency counter: 1 after InsertSession
+	// and incremented by each successful UpdateSession.
+	Version int64
 }
 
+// Challenge is an email code sent to a session's signer.
 type Challenge struct {
 	ID        string
 	SessionID string
+	// CodeHash is the digest of the code; the code itself is not stored.
 	CodeHash  []byte
 	CreatedAt time.Time
 	ExpiresAt time.Time
-	Attempts  int
-	PassedAt  *time.Time
-	UsedAt    *time.Time
-	Version   int64
+	// Attempts counts the codes the signer has entered.
+	Attempts int
+	// PassedAt is set when the signer entered the code correctly; UsedAt when
+	// the passed challenge was consumed by signing.
+	PassedAt *time.Time
+	UsedAt   *time.Time
+	// Version is the optimistic-concurrency counter: 1 after InsertChallenge
+	// and incremented by each successful UpdateChallenge.
+	Version int64
 }
 
+// Idempotency records the outcome of a request made with an Idempotency-Key,
+// unique per (ApplicationID, Key).
 type Idempotency struct {
 	ApplicationID string
 	Key           string
-	RequestHash   []byte
-	// Status is 0 while the first request is in progress.
-	Status    int
+	// RequestHash is the digest of the request, to detect key reuse with a
+	// different request.
+	RequestHash []byte
+	// Status is the HTTP status of the stored response, 0 while the first
+	// request is in progress.
+	Status int
+	// Response is the stored response body.
 	Response  []byte
 	CreatedAt time.Time
 }
 
+// Artifacts are the downloadable results of a completed request. They are
+// written once and never replaced.
 type Artifacts struct {
 	RequestID string
+	// FinalPDF is the sealed final.pdf and Evidence the evidence.zip bytes.
 	FinalPDF  []byte
 	Evidence  []byte
 	CreatedAt time.Time

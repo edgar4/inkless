@@ -8,10 +8,11 @@ import (
 	"database/sql"
 	"embed"
 	"errors"
+	"fmt"
 	"io/fs"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
 
 	"github.com/edgar4/inkless/storage"
 	"github.com/edgar4/inkless/storage/sqlstore"
@@ -27,11 +28,18 @@ func init() {
 	storage.Register("postgresql", Open)
 }
 
+func lock(ctx context.Context, c *sql.Conn) (func(), error) {
+	if _, err := c.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, lockID); err != nil {
+		return nil, fmt.Errorf("postgres: take migration lock: %w", err)
+	}
+	return func() { _, _ = c.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, lockID) }, nil
+}
+
 // Open connects to the database at u and migrates it.
 func Open(ctx context.Context, u string) (storage.Store, error) {
 	db, err := sql.Open("pgx", u)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("postgres: open: %w", err)
 	}
 	m, _ := fs.Sub(migrations, "migrations")
 	s, err := sqlstore.New(ctx, db, sqlstore.Dialect{
@@ -42,15 +50,10 @@ func Open(ctx context.Context, u string) (storage.Store, error) {
 			var e *pgconn.PgError
 			return errors.As(err, &e) && (e.Code == "23505" || e.Code == "40001" || e.Code == "40P01")
 		},
-		Lock: func(ctx context.Context, c *sql.Conn) (func(), error) {
-			if _, err := c.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, lockID); err != nil {
-				return nil, err
-			}
-			return func() { _, _ = c.ExecContext(context.Background(), `SELECT pg_advisory_unlock($1)`, lockID) }, nil
-		},
+		Lock: lock,
 	})
 	if err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, err
 	}
 	return s, nil

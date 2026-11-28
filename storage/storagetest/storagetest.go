@@ -15,39 +15,47 @@ import (
 
 // Run checks the storage.Tx contract on stores returned by open.
 func Run(t *testing.T, open func(t *testing.T) storage.Store) {
-	for name, fn := range map[string]func(*testing.T, storage.Store){
-		"Requests":     testRequests,
-		"Concurrency":  testConcurrency,
-		"Events":       testEvents,
-		"Sessions":     testSessions,
-		"Deliveries":   testDeliveries,
-		"Idempotency":  testIdempotency,
-		"Artifacts":    testArtifacts,
-		"Applications": testApplications,
-		"Settings":     testSettings,
+	for _, tc := range []struct {
+		name string
+		fn   func(*testing.T, storage.Store)
+	}{
+		{"Requests", testRequests},
+		{"Concurrency", testConcurrency},
+		{"Events", testEvents},
+		{"Sessions", testSessions},
+		{"Deliveries", testDeliveries},
+		{"Idempotency", testIdempotency},
+		{"Artifacts", testArtifacts},
+		{"Applications", testApplications},
+		{"Constraints", testConstraints},
+		{"Settings", testSettings},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			s := open(t)
-			t.Cleanup(func() { s.Close() })
-			fn(t, s)
+			t.Cleanup(func() {
+				if err := s.Close(); err != nil {
+					t.Errorf("close: %v", err)
+				}
+			})
+			tc.fn(t, s)
 		})
 	}
 }
 
 var t0 = time.Date(2026, 11, 28, 12, 0, 0, 123456000, time.UTC)
 
-func tx(t *testing.T, s storage.Store, fn func(storage.Tx) error) {
+func tx(ctx context.Context, t *testing.T, s storage.Store, fn func(storage.Tx) error) {
 	t.Helper()
-	if err := s.Tx(context.Background(), fn); err != nil {
+	if err := s.Tx(ctx, fn); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func seed(t *testing.T, s storage.Store, n int) []string {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	var ids []string
-	tx(t, s, func(x storage.Tx) error {
+	tx(ctx, t, s, func(x storage.Tx) error {
 		if _, err := x.Application(ctx, "app_1"); errors.Is(err, storage.ErrNotFound) {
 			if err := x.InsertApplication(ctx, storage.Application{ID: "app_1", Name: "Synthetic", AllowedOrigins: []string{"https://a.example.test"}, CreatedAt: t0}); err != nil {
 				return err
@@ -58,7 +66,7 @@ func seed(t *testing.T, s storage.Store, n int) []string {
 		}
 		for i := range n {
 			r := &storage.Request{
-				ID: fmt.Sprintf("req_%d_%d", time.Now().UnixNano(), i), ApplicationID: "app_1", DocumentID: "doc_1", State: "issued",
+				ID: fmt.Sprintf("req_%d", i), ApplicationID: "app_1", DocumentID: "doc_1", State: "issued",
 				Routing: "parallel", Assurance: "email_code", ConsentVersion: "v1", Locale: "en", ExpiresAt: t0.Add(time.Duration(i) * time.Hour),
 				Metadata: []byte("{}"), CreatedAt: t0, UpdatedAt: t0.Add(time.Duration(i%2) * time.Second),
 				Signers: []storage.Signer{{Ref: "b", Name: "B", Email: "b@example.test", Order: 2, State: "waiting"}, {Ref: "a", Name: "A", Email: "a@example.test", Order: 1, State: "ready"}},
@@ -74,9 +82,9 @@ func seed(t *testing.T, s storage.Store, n int) []string {
 }
 
 func testRequests(t *testing.T, s storage.Store) {
-	ctx := context.Background()
+	ctx := t.Context()
 	ids := seed(t, s, 3)
-	tx(t, s, func(x storage.Tx) error {
+	tx(ctx, t, s, func(x storage.Tx) error {
 		r, err := x.Request(ctx, ids[0])
 		if err != nil {
 			return err
@@ -87,17 +95,17 @@ func testRequests(t *testing.T, s storage.Store) {
 		stale := *r
 		r.State, r.Sequence, r.IssuedAt = "partially_signed", 3, &t0
 		r.Signers[0].State, r.Signers[0].SignedAt = "signed", &t0
-		if err := x.UpdateRequest(ctx, r); err != nil || r.Version != 2 {
+		if err = x.UpdateRequest(ctx, r); err != nil || r.Version != 2 {
 			t.Errorf("update: %v version %d", err, r.Version)
 		}
-		if err := x.UpdateRequest(ctx, &stale); !errors.Is(err, storage.ErrConflict) {
+		if err = x.UpdateRequest(ctx, &stale); !errors.Is(err, storage.ErrConflict) {
 			t.Errorf("stale update: %v", err)
 		}
 		got, _ := x.Request(ctx, ids[0])
 		if got.State != "partially_signed" || got.Signers[0].SignedAt == nil || !got.IssuedAt.Equal(t0) || got.Version != 2 {
 			t.Errorf("after update %+v", got)
 		}
-		if _, err := x.Request(ctx, "missing"); !errors.Is(err, storage.ErrNotFound) {
+		if _, err = x.Request(ctx, "missing"); !errors.Is(err, storage.ErrNotFound) {
 			t.Errorf("missing: %v", err)
 		}
 		over, err := x.OverdueRequests(ctx, t0.Add(90*time.Minute), 10)
@@ -122,7 +130,7 @@ func testRequests(t *testing.T, s storage.Store) {
 }
 
 func testConcurrency(t *testing.T, s storage.Store) {
-	ctx := context.Background()
+	ctx := t.Context()
 	id := seed(t, s, 1)[0]
 	const n = 8
 	var wg sync.WaitGroup
@@ -151,7 +159,7 @@ func testConcurrency(t *testing.T, s storage.Store) {
 		})
 	}
 	wg.Wait()
-	tx(t, s, func(x storage.Tx) error {
+	tx(ctx, t, s, func(x storage.Tx) error {
 		r, _ := x.Request(ctx, id)
 		ev, err := x.Events(ctx, id)
 		if r.Sequence != n || len(ev) != n || r.Version != n+1 {
@@ -162,9 +170,9 @@ func testConcurrency(t *testing.T, s storage.Store) {
 }
 
 func testEvents(t *testing.T, s storage.Store) {
-	ctx := context.Background()
+	ctx := t.Context()
 	id := seed(t, s, 1)[0]
-	tx(t, s, func(x storage.Tx) error {
+	tx(ctx, t, s, func(x storage.Tx) error {
 		return x.InsertEvents(ctx, []storage.Event{{ID: "evt_2", RequestID: id, Seq: 2, Type: "b", At: t0, Raw: []byte("2")}, {ID: "evt_1", RequestID: id, Seq: 1, Type: "a", At: t0, Raw: []byte("1")}})
 	})
 	err := s.Tx(ctx, func(x storage.Tx) error {
@@ -173,7 +181,7 @@ func testEvents(t *testing.T, s storage.Store) {
 	if !errors.Is(err, storage.ErrConflict) {
 		t.Errorf("duplicate seq: %v", err)
 	}
-	tx(t, s, func(x storage.Tx) error {
+	tx(ctx, t, s, func(x storage.Tx) error {
 		ev, err := x.Events(ctx, id)
 		if err != nil || len(ev) != 2 || ev[0].Seq != 1 || string(ev[1].Raw) != "2" || !ev[0].At.Equal(t0) {
 			t.Errorf("%+v %v", ev, err)
@@ -183,9 +191,9 @@ func testEvents(t *testing.T, s storage.Store) {
 }
 
 func testSessions(t *testing.T, s storage.Store) {
-	ctx := context.Background()
+	ctx := t.Context()
 	id := seed(t, s, 1)[0]
-	tx(t, s, func(x storage.Tx) error {
+	tx(ctx, t, s, func(x storage.Tx) error {
 		ss := &storage.Session{
 			ID: "ses_1", TokenHash: []byte("tok"), RequestID: id, SignerRef: "a", Assertion: []byte("{}"), ReturnURL: "https://a.example.test/x",
 			Nonce: "n", CreatedAt: t0, LinkExpiresAt: t0.Add(time.Minute),
@@ -209,7 +217,8 @@ func testSessions(t *testing.T, s storage.Store) {
 			t.Errorf("%+v %v", got, err)
 		}
 		for i, cid := range []string{"chl_a", "chl_b"} {
-			if err := x.InsertChallenge(ctx, &storage.Challenge{ID: cid, SessionID: "ses_1", CodeHash: []byte("h"), CreatedAt: t0.Add(time.Duration(i) * time.Second), ExpiresAt: t0.Add(time.Hour)}); err != nil {
+			err = x.InsertChallenge(ctx, &storage.Challenge{ID: cid, SessionID: "ses_1", CodeHash: []byte("h"), CreatedAt: t0.Add(time.Duration(i) * time.Second), ExpiresAt: t0.Add(time.Hour)})
+			if err != nil {
 				return err
 			}
 		}
@@ -233,9 +242,9 @@ func testSessions(t *testing.T, s storage.Store) {
 }
 
 func testDeliveries(t *testing.T, s storage.Store) {
-	ctx := context.Background()
+	ctx := t.Context()
 	id := seed(t, s, 1)[0]
-	tx(t, s, func(x storage.Tx) error {
+	tx(ctx, t, s, func(x storage.Tx) error {
 		var ev []storage.Event
 		var ds []storage.Delivery
 		for i, typ := range []string{"request.issued", "signer.ready", "request.completed"} {
@@ -250,7 +259,7 @@ func testDeliveries(t *testing.T, s storage.Store) {
 	})
 	due := func() []storage.Delivery {
 		var out []storage.Delivery
-		tx(t, s, func(x storage.Tx) error {
+		tx(ctx, t, s, func(x storage.Tx) error {
 			var err error
 			out, err = x.DueDeliveries(ctx, t0, 10)
 			return err
@@ -258,7 +267,7 @@ func testDeliveries(t *testing.T, s storage.Store) {
 		return out
 	}
 	deliver := func(d storage.Delivery) {
-		tx(t, s, func(x storage.Tx) error {
+		tx(ctx, t, s, func(x storage.Tx) error {
 			prev := d.NextAttemptAt
 			d.Attempts, d.DeliveredAt = d.Attempts+1, &t0
 			return x.UpdateDelivery(ctx, &d, prev)
@@ -285,14 +294,14 @@ func testDeliveries(t *testing.T, s storage.Store) {
 	if d = due(); len(d) != 0 {
 		t.Fatalf("completed before artifacts: %+v", d)
 	}
-	tx(t, s, func(x storage.Tx) error {
+	tx(ctx, t, s, func(x storage.Tx) error {
 		return x.InsertArtifacts(ctx, storage.Artifacts{RequestID: id, FinalPDF: []byte("f"), Evidence: []byte("e"), CreatedAt: t0})
 	})
 	d = due()
 	if len(d) != 1 || d[0].Type != "request.completed" {
 		t.Fatalf("completed: %+v", d)
 	}
-	tx(t, s, func(x storage.Tx) error {
+	tx(ctx, t, s, func(x storage.Tx) error {
 		c := d[0]
 		c.FailedAt, c.LastError = &t0, "gave up"
 		if err := x.UpdateDelivery(ctx, &c, d[0].NextAttemptAt); err != nil {
@@ -307,9 +316,9 @@ func testDeliveries(t *testing.T, s storage.Store) {
 }
 
 func testIdempotency(t *testing.T, s storage.Store) {
-	ctx := context.Background()
+	ctx := t.Context()
 	seed(t, s, 0)
-	tx(t, s, func(x storage.Tx) error {
+	tx(ctx, t, s, func(x storage.Tx) error {
 		k := storage.Idempotency{ApplicationID: "app_1", Key: "K", RequestHash: []byte("h"), CreatedAt: t0}
 		if ok, err := x.InsertIdempotency(ctx, k); !ok || err != nil {
 			t.Errorf("first insert %v %v", ok, err)
@@ -339,9 +348,9 @@ func testIdempotency(t *testing.T, s storage.Store) {
 }
 
 func testArtifacts(t *testing.T, s storage.Store) {
-	ctx := context.Background()
+	ctx := t.Context()
 	id := seed(t, s, 1)[0]
-	tx(t, s, func(x storage.Tx) error {
+	tx(ctx, t, s, func(x storage.Tx) error {
 		r, _ := x.Request(ctx, id)
 		r.State = "completed"
 		if err := x.UpdateRequest(ctx, r); err != nil {
@@ -367,9 +376,9 @@ func testArtifacts(t *testing.T, s storage.Store) {
 }
 
 func testApplications(t *testing.T, s storage.Store) {
-	ctx := context.Background()
+	ctx := t.Context()
 	seed(t, s, 0)
-	tx(t, s, func(x storage.Tx) error {
+	tx(ctx, t, s, func(x storage.Tx) error {
 		if err := x.InsertAPIKey(ctx, storage.APIKey{Hash: []byte("key"), ApplicationID: "app_1", CreatedAt: t0}); err != nil {
 			return err
 		}
@@ -405,8 +414,15 @@ func testApplications(t *testing.T, s storage.Store) {
 			return err
 		}
 		a.WebhookURL, a.AllowedOrigins = "https://hooks.example.test/x", []string{"https://a.example.test", "https://b.example.test"}
-		if err := x.UpdateApplication(ctx, *a); err != nil {
+		err = x.UpdateApplication(ctx, *a)
+		if err != nil {
 			return err
+		}
+		if err = x.UpdateApplication(ctx, *a); err != nil {
+			t.Errorf("update without changes: %v", err)
+		}
+		if err = x.UpdateApplication(ctx, storage.Application{ID: "app_missing"}); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("update missing: %v", err)
 		}
 		all, err := x.Applications(ctx)
 		if err != nil || len(all) != 1 || len(all[0].AllowedOrigins) != 2 || all[0].WebhookURL == "" {
@@ -416,9 +432,25 @@ func testApplications(t *testing.T, s storage.Store) {
 	})
 }
 
+func testConstraints(t *testing.T, s storage.Store) {
+	ctx := t.Context()
+	seed(t, s, 0)
+	key := storage.APIKey{Hash: []byte("key"), ApplicationID: "app_1", CreatedAt: t0}
+	tx(ctx, t, s, func(x storage.Tx) error { return x.InsertAPIKey(ctx, key) })
+	err := s.Tx(ctx, func(x storage.Tx) error { return x.InsertAPIKey(ctx, key) })
+	if !errors.Is(err, storage.ErrConflict) {
+		t.Errorf("duplicate key: %v", err)
+	}
+	key.Hash, key.ApplicationID = []byte("other"), "app_unknown"
+	err = s.Tx(ctx, func(x storage.Tx) error { return x.InsertAPIKey(ctx, key) })
+	if err == nil || errors.Is(err, storage.ErrConflict) {
+		t.Errorf("foreign key violation: %v", err)
+	}
+}
+
 func testSettings(t *testing.T, s storage.Store) {
-	ctx := context.Background()
-	tx(t, s, func(x storage.Tx) error {
+	ctx := t.Context()
+	tx(ctx, t, s, func(x storage.Tx) error {
 		if _, err := x.Setting(ctx, "secret"); !errors.Is(err, storage.ErrNotFound) {
 			t.Errorf("missing: %v", err)
 		}

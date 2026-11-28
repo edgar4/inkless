@@ -34,13 +34,13 @@ func Open(ctx context.Context, u string) (storage.Store, error) {
 	}
 	conn, err := driver.NewConnector(cfg)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("mysql: connector: %w", err)
 	}
 	db := sql.OpenDB(conn)
 	m, _ := fs.Sub(migrations, "migrations")
 	s, err := sqlstore.New(ctx, db, dialect(m))
 	if err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, err
 	}
 	return s, nil
@@ -51,7 +51,7 @@ func Open(ctx context.Context, u string) (storage.Store, error) {
 func dsnConfig(u string) (*driver.Config, error) {
 	pu, err := url.Parse(u)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("mysql: parse url: %w", err)
 	}
 	addr := pu.Host
 	if !strings.Contains(addr, ":") {
@@ -71,6 +71,7 @@ func dsnConfig(u string) (*driver.Config, error) {
 		return nil, fmt.Errorf("mysql: %w", err)
 	}
 	cfg.Loc = time.UTC
+	cfg.ClientFoundRows = true
 	return cfg, nil
 }
 
@@ -82,15 +83,17 @@ func dialect(m fs.FS) sqlstore.Dialect {
 			var e *driver.MySQLError
 			return errors.As(err, &e) && (e.Number == 1062 || e.Number == 1213 || e.Number == 1205)
 		},
-		Lock: func(ctx context.Context, c *sql.Conn) (func(), error) {
-			var ok sql.NullInt64
-			if err := c.QueryRowContext(ctx, `SELECT GET_LOCK('inkless_migrate', 60)`).Scan(&ok); err != nil {
-				return nil, err
-			}
-			if ok.Int64 != 1 {
-				return nil, errors.New("mysql: could not take the migration lock")
-			}
-			return func() { _, _ = c.ExecContext(context.Background(), `SELECT RELEASE_LOCK('inkless_migrate')`) }, nil
-		},
+		Lock: lock,
 	}
+}
+
+func lock(ctx context.Context, c *sql.Conn) (func(), error) {
+	var ok sql.NullInt64
+	if err := c.QueryRowContext(ctx, `SELECT GET_LOCK('inkless_migrate', 60)`).Scan(&ok); err != nil {
+		return nil, fmt.Errorf("mysql: take migration lock: %w", err)
+	}
+	if ok.Int64 != 1 {
+		return nil, errors.New("mysql: could not take the migration lock")
+	}
+	return func() { _, _ = c.ExecContext(context.WithoutCancel(ctx), `SELECT RELEASE_LOCK('inkless_migrate')`) }, nil
 }

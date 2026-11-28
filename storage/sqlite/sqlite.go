@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"embed"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/url"
 	"strings"
@@ -32,9 +33,10 @@ func Open(ctx context.Context, u string) (storage.Store, error) {
 		return nil, errors.New("sqlite: empty path")
 	}
 	q := url.Values{"_pragma": {"busy_timeout(10000)", "journal_mode(WAL)", "foreign_keys(1)", "synchronous(NORMAL)"}, "_txlock": {"immediate"}}
-	db, err := sql.Open("sqlite", "file:"+path+"?"+q.Encode())
+	dsn := url.URL{Scheme: "file", Opaque: escapePath(path), RawQuery: q.Encode()}
+	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("sqlite: open: %w", err)
 	}
 	db.SetMaxOpenConns(1)
 	m, _ := fs.Sub(migrations, "migrations")
@@ -46,13 +48,21 @@ func Open(ctx context.Context, u string) (storage.Store, error) {
 			if !errors.As(err, &e) {
 				return false
 			}
+			switch e.Code() {
+			case sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
+				return true
+			}
 			c := e.Code() & 0xff
-			return c == sqlite3.SQLITE_CONSTRAINT || c == sqlite3.SQLITE_BUSY || c == sqlite3.SQLITE_LOCKED
+			return c == sqlite3.SQLITE_BUSY || c == sqlite3.SQLITE_LOCKED
 		},
 	})
 	if err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+func escapePath(path string) string {
+	return strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
 }
