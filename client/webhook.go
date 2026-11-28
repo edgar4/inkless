@@ -16,6 +16,8 @@ import (
 // WebhookTolerance is the accepted clock skew for webhook-timestamp.
 const WebhookTolerance = 5 * time.Minute
 
+// ErrWebhookSignature is wrapped by every VerifyWebhook failure caused by the
+// request headers or signature, so callers can reject with errors.Is.
 var ErrWebhookSignature = errors.New("inkless: invalid webhook signature")
 
 // SignWebhook returns the webhook-signature header value: one "v1,<base64>"
@@ -33,7 +35,10 @@ func SignWebhook(secrets []string, id string, ts time.Time, body []byte) (string
 }
 
 // VerifyWebhook checks the Standard Webhooks headers against any of the
-// secrets and returns the event. Receivers must still dedupe by Event.ID,
+// secrets ("whsec_<base64>"; several during rotation) and returns the event.
+// now is compared with webhook-timestamp using WebhookTolerance. Failures
+// caused by the request wrap ErrWebhookSignature; a malformed secret is a
+// different error. Receivers must still dedupe by Event.ID,
 // ignore events whose Sequence is not above the last one seen for the
 // request, and reconcile with GET /v1/signing-requests/{id} on gaps.
 func VerifyWebhook(secrets []string, h http.Header, body []byte, now time.Time) (*Event, error) {
@@ -68,7 +73,7 @@ func VerifyWebhook(secrets []string, h http.Header, body []byte, now time.Time) 
 	}
 	var e Event
 	if err := json.Unmarshal(body, &e); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("decode event: %w", err)
 	}
 	if e.ID != id {
 		return nil, fmt.Errorf("%w: id mismatch", ErrWebhookSignature)
@@ -86,7 +91,7 @@ func secretKey(s string) ([]byte, error) {
 
 func mac(key []byte, id string, ts int64, body []byte) []byte {
 	m := hmac.New(sha256.New, key)
-	fmt.Fprintf(m, "%s.%d.", id, ts)
-	m.Write(body)
+	_, _ = fmt.Fprintf(m, "%s.%d.", id, ts)
+	_, _ = m.Write(body)
 	return m.Sum(nil)
 }
