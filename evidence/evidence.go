@@ -140,25 +140,6 @@ func EventHash(rawEvent []byte) (string, error) {
 	return SHA256Hex(c), nil
 }
 
-// Link sets Seq, PrevHash and Hash on events in order.
-func Link(events []Event) error {
-	prev := GenesisPrevHash
-	for i := range events {
-		events[i].Seq = int64(i + 1)
-		events[i].PrevHash = prev
-		events[i].Hash = ""
-		raw, err := json.Marshal(events[i])
-		if err != nil {
-			return err
-		}
-		if events[i].Hash, err = EventHash(raw); err != nil {
-			return err
-		}
-		prev = events[i].Hash
-	}
-	return nil
-}
-
 // CheckChain verifies the hash chain over the raw events array of an
 // evidence.json document.
 func CheckChain(rawEvidence []byte) error {

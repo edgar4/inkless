@@ -19,6 +19,7 @@ import (
 
 	"github.com/edgar4/inkless/evidence"
 	"github.com/edgar4/inkless/internal/devpki"
+	"github.com/edgar4/inkless/internal/pack"
 	"github.com/edgar4/inkless/storage"
 )
 
@@ -281,7 +282,7 @@ func initDev(ctx context.Context, st storage.Store) error {
 
 // DevKeys builds in-memory keys from a development PKI.
 func DevKeys(pki *devpki.Set, now time.Time) (*Keys, error) {
-	keyList, err := evidence.SignKeyList(pki.KeyListRoot, evidence.KeyList{
+	keyList, err := pack.SignKeyList(pki.KeyListRoot, evidence.KeyList{
 		IssuedAt: now,
 		Keys: []evidence.Key{{
 			KID: devKID, Alg: string(jose.ES256), PublicKey: jose.JSONWebKey{Key: pki.EvidenceKey.Public()},

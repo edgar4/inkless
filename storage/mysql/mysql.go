@@ -28,7 +28,7 @@ func init() { storage.Register("mysql", Open) }
 
 // Open connects to the database at u and migrates it.
 func Open(ctx context.Context, u string) (storage.Store, error) {
-	cfg, err := Config(u)
+	cfg, err := dsnConfig(u)
 	if err != nil {
 		return nil, err
 	}
@@ -46,9 +46,9 @@ func Open(ctx context.Context, u string) (storage.Store, error) {
 	return s, nil
 }
 
-// Config converts a mysql:// URL to a driver configuration. Query
+// dsnConfig converts a mysql:// URL to a driver configuration. Query
 // parameters are passed to the driver as DSN parameters.
-func Config(u string) (*driver.Config, error) {
+func dsnConfig(u string) (*driver.Config, error) {
 	pu, err := url.Parse(u)
 	if err != nil {
 		return nil, err

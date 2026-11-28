@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/edgar4/inkless/evidence"
 	"github.com/edgar4/inkless/internal/mail"
+	"github.com/edgar4/inkless/internal/pack"
 	"github.com/edgar4/inkless/internal/pdf"
 	"github.com/edgar4/inkless/internal/signer"
 	"github.com/edgar4/inkless/internal/tsa"
@@ -152,4 +152,4 @@ func (s *Service) tx(ctx context.Context, fn func(storage.Tx) error) error {
 	}
 }
 
-var _ evidence.Timestamper = (*tsa.Client)(nil)
+var _ pack.Timestamper = (*tsa.Client)(nil)

@@ -13,10 +13,8 @@ import (
 	"testing"
 	"time"
 
-	driver "github.com/go-sql-driver/mysql"
-
 	"github.com/edgar4/inkless/storage"
-	"github.com/edgar4/inkless/storage/mysql"
+	_ "github.com/edgar4/inkless/storage/mysql"
 	_ "github.com/edgar4/inkless/storage/postgres"
 	_ "github.com/edgar4/inkless/storage/sqlite"
 	"github.com/edgar4/inkless/storage/storagetest"
@@ -58,12 +56,9 @@ func Database(ctx context.Context, driverName string) (string, func(), error) {
 	case "postgres":
 		admin, err = sql.Open("pgx", base)
 	case "mysql":
-		var cfg *driver.Config
-		if cfg, err = mysql.Config(base); err == nil {
-			c, cerr := driver.NewConnector(cfg)
-			if err = cerr; err == nil {
-				admin = sql.OpenDB(c)
-			}
+		var u *url.URL
+		if u, err = url.Parse(base); err == nil {
+			admin, err = sql.Open("mysql", u.User.String()+"@tcp("+u.Host+")/")
 		}
 	default:
 		err = fmt.Errorf("testenv: unknown driver %q", driverName)

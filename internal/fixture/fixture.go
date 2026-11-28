@@ -19,6 +19,7 @@ import (
 
 	"github.com/edgar4/inkless/evidence"
 	"github.com/edgar4/inkless/internal/devpki"
+	"github.com/edgar4/inkless/internal/pack"
 	"github.com/edgar4/inkless/internal/seal"
 	"github.com/edgar4/inkless/internal/tsa"
 )
@@ -71,7 +72,7 @@ func Build(ctx context.Context, pki *devpki.Set, f Faults) (*Fixture, error) {
 		return nil, err
 	}
 
-	keyList, err := evidence.SignKeyList(pki.KeyListRoot, evidence.KeyList{
+	keyList, err := pack.SignKeyList(pki.KeyListRoot, evidence.KeyList{
 		IssuedAt: now.Add(-time.Hour),
 		Keys: []evidence.Key{{
 			KID:       EvidenceKID,
@@ -89,7 +90,7 @@ func Build(ctx context.Context, pki *devpki.Set, f Faults) (*Fixture, error) {
 	if f.MissingSignature {
 		ev.Events = dropSigned(ev.Events, "signer-2")
 	}
-	if err := evidence.Link(ev.Events); err != nil {
+	if err := pack.Link(ev.Events); err != nil {
 		return nil, err
 	}
 	if f.BreakChain {
@@ -100,7 +101,7 @@ func Build(ctx context.Context, pki *devpki.Set, f Faults) (*Fixture, error) {
 		return nil, err
 	}
 
-	in := evidence.Input{
+	in := pack.Input{
 		Original:    original,
 		Final:       final,
 		SealChain:   []*x509.Certificate{pki.Seal.Cert},
@@ -117,7 +118,7 @@ func Build(ctx context.Context, pki *devpki.Set, f Faults) (*Fixture, error) {
 	if f.BadTimestamp {
 		in.Timestamper = wrongData{in.Timestamper}
 	}
-	zip, err := evidence.Assemble(ctx, ev.Request.ID, evJSON, in)
+	zip, err := pack.Assemble(ctx, ev.Request.ID, evJSON, in)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +206,7 @@ func pageCount(b []byte) (int, error) {
 	return r.NumPage(), nil
 }
 
-type wrongData struct{ evidence.Timestamper }
+type wrongData struct{ pack.Timestamper }
 
 func (w wrongData) Timestamp(ctx context.Context, data []byte) ([]byte, error) {
 	return w.Timestamper.Timestamp(ctx, append([]byte("not the jws "), data...))

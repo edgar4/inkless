@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
-	"github.com/go-jose/go-jose/v4/cryptosigner"
 )
 
 const (
@@ -71,25 +70,6 @@ func Thumbprint(pub crypto.PublicKey) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(t), nil
 }
 
-// SignKeyList signs the canonical key list with the root key as a flattened
-// JWS JSON document carrying the root public key in its protected header.
-func SignKeyList(root crypto.Signer, kl KeyList) ([]byte, error) {
-	kl.Format = KeyListFormat
-	payload, err := Canonical(kl)
-	if err != nil {
-		return nil, err
-	}
-	s, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: cryptosigner.Opaque(root)}, &jose.SignerOptions{EmbedJWK: true})
-	if err != nil {
-		return nil, err
-	}
-	obj, err := s.Sign(payload)
-	if err != nil {
-		return nil, err
-	}
-	return []byte(obj.FullSerialize()), nil
-}
-
 // ParseKeyList verifies a signed key list against the key in its own header
 // and returns the list with that key's thumbprint. The caller decides whether
 // the thumbprint is trusted.
@@ -121,29 +101,4 @@ func ParseKeyList(data []byte) (*KeyList, string, error) {
 		return nil, "", fmt.Errorf("unknown key list format %q", kl.Format)
 	}
 	return &kl, tp, nil
-}
-
-type kidSigner struct {
-	jose.OpaqueSigner
-	kid string
-}
-
-func (k kidSigner) Public() *jose.JSONWebKey {
-	j := *k.OpaqueSigner.Public()
-	j.KeyID = k.kid
-	return &j
-}
-
-// SignJWS returns a detached compact ES256 JWS over payload with header kid.
-func SignJWS(s crypto.Signer, kid string, payload []byte) ([]byte, error) {
-	js, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: kidSigner{cryptosigner.Opaque(s), kid}}, nil)
-	if err != nil {
-		return nil, err
-	}
-	obj, err := js.Sign(payload)
-	if err != nil {
-		return nil, err
-	}
-	out, err := obj.DetachedCompactSerialize()
-	return []byte(out), err
 }

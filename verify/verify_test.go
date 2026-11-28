@@ -13,6 +13,7 @@ import (
 	"github.com/edgar4/inkless/evidence"
 	"github.com/edgar4/inkless/internal/devpki"
 	"github.com/edgar4/inkless/internal/fixture"
+	"github.com/edgar4/inkless/internal/pack"
 	"github.com/edgar4/inkless/verify"
 )
 
@@ -52,10 +53,10 @@ func rewrite(t *testing.T, zip []byte, name string, fn func([]byte) []byte) []by
 		t.Fatal(err)
 	}
 	files[name] = fn(append([]byte{}, files[name]...))
-	if files[evidence.FileManifest], err = evidence.NewManifest(m.RequestID, files); err != nil {
+	if files[evidence.FileManifest], err = pack.NewManifest(m.RequestID, files); err != nil {
 		t.Fatal(err)
 	}
-	out, err := evidence.WriteZip(files)
+	out, err := pack.WriteZip(files)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +156,7 @@ func rewriteNoManifest(t *testing.T, zip []byte, name string, b []byte) []byte {
 		t.Fatal(err)
 	}
 	files[name] = b
-	out, err := evidence.WriteZip(files)
+	out, err := pack.WriteZip(files)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +167,7 @@ func TestCompromisedKey(t *testing.T) {
 	fx := build(t, fixture.Faults{})
 	badTS := build(t, fixture.Faults{BadTimestamp: true})
 	list := func(compromisedAt time.Time) []byte {
-		b, err := evidence.SignKeyList(fx.PKI.KeyListRoot, evidence.KeyList{
+		b, err := pack.SignKeyList(fx.PKI.KeyListRoot, evidence.KeyList{
 			IssuedAt: fx.Now.Add(2 * time.Hour),
 			Keys: []evidence.Key{{
 				KID: fixture.EvidenceKID, Alg: string(jose.ES256), PublicKey: jose.JSONWebKey{Key: fx.PKI.EvidenceKey.Public()},
@@ -199,7 +200,7 @@ func TestCompromisedKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		kl, err := evidence.SignKeyList(other.KeyListRoot, evidence.KeyList{IssuedAt: fx.Now})
+		kl, err := pack.SignKeyList(other.KeyListRoot, evidence.KeyList{IssuedAt: fx.Now})
 		if err != nil {
 			t.Fatal(err)
 		}

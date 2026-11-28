@@ -11,6 +11,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 
 	"github.com/edgar4/inkless/evidence"
+	"github.com/edgar4/inkless/internal/pack"
 )
 
 func openList(root crypto.Signer, list []byte) (*evidence.KeyList, error) {
@@ -54,7 +55,7 @@ func AddKey(root crypto.Signer, list []byte, kid string, pub crypto.PublicKey, n
 	}
 	kl.Keys = append(kl.Keys, evidence.Key{KID: kid, Alg: string(jose.ES256), PublicKey: jose.JSONWebKey{Key: pub}, NotBefore: now.Truncate(time.Second), Status: evidence.KeyActive})
 	kl.IssuedAt = now
-	return evidence.SignKeyList(root, *kl)
+	return pack.SignKeyList(root, *kl)
 }
 
 // MarkCompromised returns list re-signed by root with kid marked
@@ -71,5 +72,5 @@ func MarkCompromised(root crypto.Signer, list []byte, kid string, at, now time.T
 	}
 	k.Status, k.CompromisedAt = evidence.KeyCompromised, &at
 	kl.IssuedAt = now
-	return evidence.SignKeyList(root, *kl)
+	return pack.SignKeyList(root, *kl)
 }

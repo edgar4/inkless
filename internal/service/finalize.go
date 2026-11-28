@@ -9,6 +9,7 @@ import (
 
 	"github.com/edgar4/inkless/client"
 	"github.com/edgar4/inkless/evidence"
+	"github.com/edgar4/inkless/internal/pack"
 	"github.com/edgar4/inkless/internal/seal"
 	"github.com/edgar4/inkless/storage"
 )
@@ -92,7 +93,7 @@ func (s *Service) Finalize(ctx context.Context, id string) error {
 		return err
 	}
 	s.log.Info("key use", "key", "evidence", "kid", keys.EvidenceKID, "request_id", id)
-	zip, err := evidence.Assemble(ctx, id, evJSON, evidence.Input{
+	zip, err := pack.Assemble(ctx, id, evJSON, pack.Input{
 		Original: original, Final: final, SealChain: keys.SealChain, KeyList: keys.KeyList,
 		Signer: keys.Evidence, KeyID: keys.EvidenceKID, Timestamper: s.tsa,
 	})
