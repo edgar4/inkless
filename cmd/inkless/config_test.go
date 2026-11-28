@@ -17,10 +17,14 @@ func TestConfig(t *testing.T) {
 		{env: map[string]string{"INKLESS_ADDR": "127.0.0.1:9000"}, public: "http://127.0.0.1:9000", dev: true},
 		{env: map[string]string{"INKLESS_PUBLIC_URL": "https://sign.example.com"}, errContain: "INKLESS_KMS_KEY"},
 		{env: map[string]string{"INKLESS_KMS_KEY": "k", "INKLESS_PUBLIC_URL": "http://localhost:8080"}, errContain: "INKLESS_SMTP_URL"},
-		{env: map[string]string{"INKLESS_KMS_KEY": "k", "INKLESS_SMTP_URL": "smtp://x", "INKLESS_TSA_URL": "https://tsa.example.com",
-			"INKLESS_PUBLIC_URL": "http://sign.example.com"}, errContain: "https"},
-		{env: map[string]string{"INKLESS_KMS_KEY": "k", "INKLESS_SMTP_URL": "smtp://x", "INKLESS_TSA_URL": "https://tsa.example.com",
-			"INKLESS_PUBLIC_URL": "https://sign.example.com/"}, public: "https://sign.example.com"},
+		{env: map[string]string{
+			"INKLESS_KMS_KEY": "k", "INKLESS_SMTP_URL": "smtp://x", "INKLESS_TSA_URL": "https://tsa.example.com",
+			"INKLESS_PUBLIC_URL": "http://sign.example.com",
+		}, errContain: "https"},
+		{env: map[string]string{
+			"INKLESS_KMS_KEY": "k", "INKLESS_SMTP_URL": "smtp://x", "INKLESS_TSA_URL": "https://tsa.example.com",
+			"INKLESS_PUBLIC_URL": "https://sign.example.com/",
+		}, public: "https://sign.example.com"},
 	} {
 		for _, k := range []string{"INKLESS_ADDR", "INKLESS_PUBLIC_URL", "INKLESS_KMS_KEY", "INKLESS_SMTP_URL", "INKLESS_TSA_URL"} {
 			t.Setenv(k, tc.env[k])

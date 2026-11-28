@@ -243,6 +243,8 @@ func checkAttribution(ev *evidence.Evidence) Check {
 	if len(problems) > 0 {
 		return Check{Name: CheckAttribution, Status: Failed, Reason: strings.Join(problems, "; "), Details: details}
 	}
-	return Check{Name: CheckAttribution, Status: Passed, Details: details,
-		Reason: fmt.Sprintf("%d of %d signers have a signed event bound to D0 with consent and a passed challenge (recorded evidence, not proof of identity)", len(details), len(ev.Signers))}
+	return Check{
+		Name: CheckAttribution, Status: Passed, Details: details,
+		Reason: fmt.Sprintf("%d of %d signers have a signed event bound to D0 with consent and a passed challenge (recorded evidence, not proof of identity)", len(details), len(ev.Signers)),
+	}
 }

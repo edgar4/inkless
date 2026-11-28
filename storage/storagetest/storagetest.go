@@ -57,10 +57,12 @@ func seed(t *testing.T, s storage.Store, n int) []string {
 			}
 		}
 		for i := range n {
-			r := &storage.Request{ID: fmt.Sprintf("req_%d_%d", time.Now().UnixNano(), i), ApplicationID: "app_1", DocumentID: "doc_1", State: "issued",
+			r := &storage.Request{
+				ID: fmt.Sprintf("req_%d_%d", time.Now().UnixNano(), i), ApplicationID: "app_1", DocumentID: "doc_1", State: "issued",
 				Routing: "parallel", Assurance: "email_code", ConsentVersion: "v1", Locale: "en", ExpiresAt: t0.Add(time.Duration(i) * time.Hour),
 				Metadata: []byte("{}"), CreatedAt: t0, UpdatedAt: t0.Add(time.Duration(i%2) * time.Second),
-				Signers: []storage.Signer{{Ref: "b", Name: "B", Email: "b@example.test", Order: 2, State: "waiting"}, {Ref: "a", Name: "A", Email: "a@example.test", Order: 1, State: "ready"}}}
+				Signers: []storage.Signer{{Ref: "b", Name: "B", Email: "b@example.test", Order: 2, State: "waiting"}, {Ref: "a", Name: "A", Email: "a@example.test", Order: 1, State: "ready"}},
+			}
 			if err := x.InsertRequest(ctx, r); err != nil {
 				return err
 			}
@@ -184,8 +186,10 @@ func testSessions(t *testing.T, s storage.Store) {
 	ctx := context.Background()
 	id := seed(t, s, 1)[0]
 	tx(t, s, func(x storage.Tx) error {
-		ss := &storage.Session{ID: "ses_1", TokenHash: []byte("tok"), RequestID: id, SignerRef: "a", Assertion: []byte("{}"), ReturnURL: "https://a.example.test/x",
-			Nonce: "n", CreatedAt: t0, LinkExpiresAt: t0.Add(time.Minute)}
+		ss := &storage.Session{
+			ID: "ses_1", TokenHash: []byte("tok"), RequestID: id, SignerRef: "a", Assertion: []byte("{}"), ReturnURL: "https://a.example.test/x",
+			Nonce: "n", CreatedAt: t0, LinkExpiresAt: t0.Add(time.Minute),
+		}
 		if err := x.InsertSession(ctx, ss); err != nil {
 			return err
 		}

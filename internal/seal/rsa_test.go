@@ -27,15 +27,18 @@ func TestSealRSA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "rsa"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "rsa"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c, _ := x509.ParseCertificate(der)
 	out, err := seal.Seal(context.Background(), fixture.SyntheticPDF("a", "b"), seal.Options{
-		Signer: k, Chain: []*x509.Certificate{c}, TSAURL: srv.URL, At: time.Now(), Summary: []string{"s"}})
+		Signer: k, Chain: []*x509.Certificate{c}, TSAURL: srv.URL, At: time.Now(), Summary: []string{"s"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

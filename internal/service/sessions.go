@@ -66,8 +66,10 @@ func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assert
 		}
 		out.URL = strings.TrimRight(s.cfg.BaseURL, "/") + "/s/" + tok
 		out.ExpiresAt = t.now.Add(LinkTTL)
-		return t.x.InsertSession(ctx, &storage.Session{ID: newID("ses"), TokenHash: sha(tok), RequestID: id, SignerRef: ref, Assertion: compact,
-			ReturnURL: returnURL, Nonce: token(), CreatedAt: t.now, LinkExpiresAt: out.ExpiresAt})
+		return t.x.InsertSession(ctx, &storage.Session{
+			ID: newID("ses"), TokenHash: sha(tok), RequestID: id, SignerRef: ref, Assertion: compact,
+			ReturnURL: returnURL, Nonce: token(), CreatedAt: t.now, LinkExpiresAt: out.ExpiresAt,
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -164,9 +166,11 @@ func (s *Service) Ceremony(ctx context.Context, secret string) (*Ceremony, error
 		if err != nil {
 			return err
 		}
-		c = &Ceremony{Nonce: ss.Nonce, AppName: a.Name, BrandColor: a.BrandColor, Locale: r.Locale, RequestID: r.ID, Outcome: ss.Outcome,
+		c = &Ceremony{
+			Nonce: ss.Nonce, AppName: a.Name, BrandColor: a.BrandColor, Locale: r.Locale, RequestID: r.ID, Outcome: ss.Outcome,
 			CodeSendsLeft: CodeSends - ss.CodeSends, DocumentSHA256: d.SHA256, Pages: d.Pages,
-			ConsentVersion: r.ConsentVersion, ConsentText: ConsentText(r.ConsentVersion, r.Locale)}
+			ConsentVersion: r.ConsentVersion, ConsentText: ConsentText(r.ConsentVersion, r.Locale),
+		}
 		var sg storage.Signer
 		for _, x := range r.Signers {
 			if x.Ref == ss.SignerRef {
@@ -547,9 +551,13 @@ func maskEmail(e string) string {
 
 func codeMessage(to, app, locale, code string) mail.Message {
 	if locale == "pt-PT" {
-		return mail.Message{To: to, Subject: "O seu código de assinatura",
-			Text: fmt.Sprintf("O seu código para assinar um documento de %s é %s. É válido durante 10 minutos. Se não estava à espera deste email, ignore-o.", app, code)}
+		return mail.Message{
+			To: to, Subject: "O seu código de assinatura",
+			Text: fmt.Sprintf("O seu código para assinar um documento de %s é %s. É válido durante 10 minutos. Se não estava à espera deste email, ignore-o.", app, code),
+		}
 	}
-	return mail.Message{To: to, Subject: "Your signing code",
-		Text: fmt.Sprintf("Your code to sign a document from %s is %s. It is valid for 10 minutes. If you did not expect this email, ignore it.", app, code)}
+	return mail.Message{
+		To: to, Subject: "Your signing code",
+		Text: fmt.Sprintf("Your code to sign a document from %s is %s. It is valid for 10 minutes. If you did not expect this email, ignore it.", app, code),
+	}
 }

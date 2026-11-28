@@ -270,8 +270,10 @@ func initDev(ctx context.Context, st storage.Store) error {
 		if err != nil || !ok {
 			return err
 		}
-		for name, v := range map[string][]byte{setKeyList: k.KeyList, setSealChain: CertPEM(pki.Seal.Cert),
-			setSealRoots: CertPEM(pki.SealRoot.Cert), setTSARoots: CertPEM(pki.TSARoot.Cert)} {
+		for name, v := range map[string][]byte{
+			setKeyList: k.KeyList, setSealChain: CertPEM(pki.Seal.Cert),
+			setSealRoots: CertPEM(pki.SealRoot.Cert), setTSARoots: CertPEM(pki.TSARoot.Cert),
+		} {
 			if err := x.PutSetting(ctx, name, v); err != nil {
 				return err
 			}

@@ -127,8 +127,10 @@ func Build(ctx context.Context, pki *devpki.Set, f Faults) (*Fixture, error) {
 	if err != nil {
 		return nil, err
 	}
-	fx := &Fixture{Zip: zip, Original: original, Final: final, RootThumbprint: tp, PKI: pki, Now: now,
-		SealRoots: x509.NewCertPool(), TSARoots: x509.NewCertPool()}
+	fx := &Fixture{
+		Zip: zip, Original: original, Final: final, RootThumbprint: tp, PKI: pki, Now: now,
+		SealRoots: x509.NewCertPool(), TSARoots: x509.NewCertPool(),
+	}
 	fx.SealRoots.AddCert(pki.SealRoot.Cert)
 	fx.TSARoots.AddCert(pki.TSARoot.Cert)
 	return fx, nil

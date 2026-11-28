@@ -61,8 +61,10 @@ func (s *Service) CreateApplication(ctx context.Context, a ApplicationSettings) 
 	c := &Credentials{ApplicationID: newID("app"), APIKey: newAPIKey(), WebhookSecret: newWebhookSecret()}
 	now := s.now()
 	err := s.tx(ctx, func(x storage.Tx) error {
-		if err := x.InsertApplication(ctx, storage.Application{ID: c.ApplicationID, Name: a.Name, BrandColor: a.BrandColor,
-			WebhookURL: a.WebhookURL, AllowedOrigins: a.AllowedOrigins, CreatedAt: now}); err != nil {
+		if err := x.InsertApplication(ctx, storage.Application{
+			ID: c.ApplicationID, Name: a.Name, BrandColor: a.BrandColor,
+			WebhookURL: a.WebhookURL, AllowedOrigins: a.AllowedOrigins, CreatedAt: now,
+		}); err != nil {
 			return err
 		}
 		if err := x.InsertAPIKey(ctx, storage.APIKey{Hash: sha(c.APIKey), ApplicationID: c.ApplicationID, CreatedAt: now}); err != nil {
@@ -214,8 +216,10 @@ func (s *Service) FailedDeliveries(ctx context.Context, app string) ([]client.We
 		ds, err := x.FailedDeliveries(ctx, app, 100)
 		out = out[:0]
 		for _, d := range ds {
-			out = append(out, client.WebhookDelivery{EventID: d.EventID, Type: d.Type, RequestID: d.RequestID, Attempts: d.Attempts,
-				LastError: d.LastError, CreatedAt: d.CreatedAt, FailedAt: d.FailedAt})
+			out = append(out, client.WebhookDelivery{
+				EventID: d.EventID, Type: d.Type, RequestID: d.RequestID, Attempts: d.Attempts,
+				LastError: d.LastError, CreatedAt: d.CreatedAt, FailedAt: d.FailedAt,
+			})
 		}
 		return err
 	})

@@ -103,31 +103,56 @@ func TestPackage(t *testing.T) {
 		want map[string]verify.Status
 	}{
 		{"valid", valid.Zip, trust(valid), nil},
-		{"original byte changed", rewrite(t, valid.Zip, evidence.FileOriginal, flipByte(inText)), trust(valid),
-			map[string]verify.Status{verify.CheckDocument: F}},
+		{
+			"original byte changed", rewrite(t, valid.Zip, evidence.FileOriginal, flipByte(inText)), trust(valid),
+			map[string]verify.Status{verify.CheckDocument: F},
+		},
 		// Every byte of final.pdf is covered by both D1 and the seal.
-		{"final byte changed", rewrite(t, valid.Zip, evidence.FileFinal, flipByte(inText)), trust(valid),
-			map[string]verify.Status{verify.CheckDocument: F, verify.CheckSeal: F}},
-		{"edited event", rewrite(t, valid.Zip, evidence.FileEvidence, replace("203.0.113.10", "203.0.113.99")), trust(valid),
-			map[string]verify.Status{verify.CheckEvidence: F}},
-		{"broken chain", build(t, fixture.Faults{BreakChain: true}).Zip, trust(valid),
-			map[string]verify.Status{verify.CheckEvidence: F}},
-		{"wrong key", build(t, fixture.Faults{WrongKey: true}).Zip, trust(valid),
-			map[string]verify.Status{verify.CheckEvidence: F}},
-		{"bad timestamp", build(t, fixture.Faults{BadTimestamp: true}).Zip, trust(valid),
-			map[string]verify.Status{verify.CheckTimestamp: F}},
-		{"missing signature", build(t, fixture.Faults{MissingSignature: true}).Zip, trust(valid),
-			map[string]verify.Status{verify.CheckAttribution: F}},
-		{"unlisted file", rewriteNoManifest(t, valid.Zip, "extra.txt", []byte("x")), trust(valid),
-			map[string]verify.Status{verify.CheckPackage: F}},
-		{"other pinned root", valid.Zip, func() verify.Options { o := trust(valid); o.KeyListRoot = "AAAA"; return o }(),
-			map[string]verify.Status{verify.CheckEvidence: F}},
-		{"no trust data", valid.Zip, verify.Options{},
-			map[string]verify.Status{verify.CheckEvidence: I, verify.CheckSeal: I, verify.CheckTimestamp: I}},
-		{"only TSA anchors missing", valid.Zip, func() verify.Options { o := trust(valid); o.TSARoots = nil; return o }(),
-			map[string]verify.Status{verify.CheckSeal: I, verify.CheckTimestamp: I}},
-		{"seal anchor is wrong", valid.Zip, func() verify.Options { o := trust(valid); o.SealRoots = valid.TSARoots; return o }(),
-			map[string]verify.Status{verify.CheckSeal: F}},
+		{
+			"final byte changed", rewrite(t, valid.Zip, evidence.FileFinal, flipByte(inText)), trust(valid),
+			map[string]verify.Status{verify.CheckDocument: F, verify.CheckSeal: F},
+		},
+		{
+			"edited event", rewrite(t, valid.Zip, evidence.FileEvidence, replace("203.0.113.10", "203.0.113.99")), trust(valid),
+			map[string]verify.Status{verify.CheckEvidence: F},
+		},
+		{
+			"broken chain", build(t, fixture.Faults{BreakChain: true}).Zip, trust(valid),
+			map[string]verify.Status{verify.CheckEvidence: F},
+		},
+		{
+			"wrong key", build(t, fixture.Faults{WrongKey: true}).Zip, trust(valid),
+			map[string]verify.Status{verify.CheckEvidence: F},
+		},
+		{
+			"bad timestamp", build(t, fixture.Faults{BadTimestamp: true}).Zip, trust(valid),
+			map[string]verify.Status{verify.CheckTimestamp: F},
+		},
+		{
+			"missing signature", build(t, fixture.Faults{MissingSignature: true}).Zip, trust(valid),
+			map[string]verify.Status{verify.CheckAttribution: F},
+		},
+		{
+			"unlisted file", rewriteNoManifest(t, valid.Zip, "extra.txt", []byte("x")), trust(valid),
+			map[string]verify.Status{verify.CheckPackage: F},
+		},
+		{
+			"other pinned root", valid.Zip, func() verify.Options { o := trust(valid); o.KeyListRoot = "AAAA"; return o }(),
+			map[string]verify.Status{verify.CheckEvidence: F},
+		},
+		{
+			"no trust data", valid.Zip,
+			verify.Options{},
+			map[string]verify.Status{verify.CheckEvidence: I, verify.CheckSeal: I, verify.CheckTimestamp: I},
+		},
+		{
+			"only TSA anchors missing", valid.Zip, func() verify.Options { o := trust(valid); o.TSARoots = nil; return o }(),
+			map[string]verify.Status{verify.CheckSeal: I, verify.CheckTimestamp: I},
+		},
+		{
+			"seal anchor is wrong", valid.Zip, func() verify.Options { o := trust(valid); o.SealRoots = valid.TSARoots; return o }(),
+			map[string]verify.Status{verify.CheckSeal: F},
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

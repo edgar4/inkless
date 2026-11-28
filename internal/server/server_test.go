@@ -467,8 +467,10 @@ func testIdempotencyKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := func(ref string) string {
-		b, _ := json.Marshal(client.CreateSigningRequest{DocumentID: doc.ID, Routing: "parallel", ExpiresAt: time.Now().Add(time.Hour),
-			Signers: []client.SignerInput{{Ref: ref, Name: "Signer", Email: "idem@example.test", Order: 1}}})
+		b, _ := json.Marshal(client.CreateSigningRequest{
+			DocumentID: doc.ID, Routing: "parallel", ExpiresAt: time.Now().Add(time.Hour),
+			Signers: []client.SignerInput{{Ref: ref, Name: "Signer", Email: "idem@example.test", Order: 1}},
+		})
 		return string(b)
 	}
 	resp, _ := post(t, "", creds.APIKey, "/v1/signing-requests", body("a"))

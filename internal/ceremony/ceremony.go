@@ -70,8 +70,10 @@ func (u *ui) open(w http.ResponseWriter, r *http.Request) {
 		u.fail(w, "en", err)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: sec, Path: "/c", MaxAge: int(service.CeremonyTTL.Seconds()),
-		HttpOnly: true, Secure: u.opts.Secure, SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{
+		Name: cookieName, Value: sec, Path: "/c", MaxAge: int(service.CeremonyTTL.Seconds()),
+		HttpOnly: true, Secure: u.opts.Secure, SameSite: http.SameSiteLaxMode,
+	})
 	http.Redirect(w, r, "/c", http.StatusSeeOther)
 }
 

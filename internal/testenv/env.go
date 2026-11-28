@@ -89,8 +89,10 @@ func (e *Env) Complete(ctx context.Context) (final, pkg []byte, err error) {
 		return nil, nil, err
 	}
 	addr := "signer-" + randHex() + "@example.test"
-	r, err := c.CreateSigningRequest(ctx, client.CreateSigningRequest{DocumentID: doc.ID, Routing: "parallel", ExpiresAt: time.Now().Add(time.Hour),
-		Signers: []client.SignerInput{{Ref: "s1", Name: "Synthetic Signer", Email: addr, Order: 1}}}, client.IdempotencyKey())
+	r, err := c.CreateSigningRequest(ctx, client.CreateSigningRequest{
+		DocumentID: doc.ID, Routing: "parallel", ExpiresAt: time.Now().Add(time.Hour),
+		Signers: []client.SignerInput{{Ref: "s1", Name: "Synthetic Signer", Email: addr, Order: 1}},
+	}, client.IdempotencyKey())
 	if err != nil {
 		return nil, nil, err
 	}

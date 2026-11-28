@@ -20,8 +20,10 @@ func trustArgs(t *testing.T) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return []string{"-root", strings.TrimSpace(string(root)),
-		"-seal-ca", filepath.Join(dir, "seal-ca.pem"), "-tsa-ca", filepath.Join(dir, "tsa-ca.pem")}
+	return []string{
+		"-root", strings.TrimSpace(string(root)),
+		"-seal-ca", filepath.Join(dir, "seal-ca.pem"), "-tsa-ca", filepath.Join(dir, "tsa-ca.pem"),
+	}
 }
 
 func TestVerifyCommittedFixture(t *testing.T) {
