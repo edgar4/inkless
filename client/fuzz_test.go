@@ -1,6 +1,7 @@
 package client_test
 
 import (
+	"encoding/base64"
 	"net/http"
 	"slices"
 	"strconv"
@@ -12,7 +13,7 @@ import (
 )
 
 func FuzzVerifyWebhook(f *testing.F) {
-	secrets := []string{"whsec_c3ludGhldGljLW5ldy1zZWNyZXQ="}
+	secrets := []string{"whsec_" + base64.StdEncoding.EncodeToString([]byte("synthetic-new-secret"))}
 	now := time.Unix(1_800_000_000, 0)
 	body := []byte(`{"id":"evt_1","type":"request.issued","sequence":1}`)
 	sig, err := client.SignWebhook(secrets, "evt_1", now, body)

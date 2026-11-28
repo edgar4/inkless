@@ -1,6 +1,7 @@
 package client
 
 import (
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"strconv"
@@ -9,7 +10,7 @@ import (
 )
 
 func TestWebhookSignatures(t *testing.T) {
-	oldS, newS := "whsec_c3ludGhldGljLW9sZC1zZWNyZXQ=", "whsec_c3ludGhldGljLW5ldy1zZWNyZXQ="
+	oldS, newS := "whsec_"+base64.StdEncoding.EncodeToString([]byte("synthetic-old-secret")), "whsec_"+base64.StdEncoding.EncodeToString([]byte("synthetic-new-secret"))
 	body := []byte(`{"id":"evt_1","type":"request.issued","sequence":1}`)
 	now := time.Unix(1_800_000_000, 0)
 	headers := func(secrets []string, ts time.Time, body []byte) http.Header {

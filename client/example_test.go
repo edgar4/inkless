@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log"
@@ -64,7 +65,7 @@ func ExampleClient() {
 // ExampleVerifyWebhook signs a webhook body the way Inkless does and verifies
 // it as a receiver would.
 func ExampleVerifyWebhook() {
-	secrets := []string{"whsec_c3ludGhldGljLW5ldy1zZWNyZXQ="}
+	secrets := []string{"whsec_" + base64.StdEncoding.EncodeToString([]byte("example-only"))}
 	body := []byte(`{"id":"evt_1","type":"request.issued","sequence":1}`)
 	sentAt := time.Unix(1_800_000_000, 0)
 
