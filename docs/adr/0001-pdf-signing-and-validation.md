@@ -16,7 +16,7 @@ Status: accepted, date 2026-11-28
 
 ## Version pin
 
-`v1.0.0-rc2` and later, and the current `digitorus/pkcs7` and `digitorus/timestamp`, require Go 1.27. Inkless targets Go 1.26 to match its first integrator, so it is pinned to `v1.0.0-rc1` with the dependencies it declares. Review the pin when the integrator moves to Go 1.27.
+Inkless first pinned `v1.0.0-rc1`, because later versions and the current `digitorus/pkcs7` require Go 1.27 and the first integrator was on Go 1.26. After v0.1.0-rc.3 it moved to Go 1.27 and `v1.0.0`. That version deprecates `sign.SignWithData` in favour of a builder API, but the builder has no pre-sign hook, which Inkless needs to add the summary page and enlarge the signature slot. Inkless keeps `sign.SignWithData` until the builder offers one.
 
 ## Consequences and gaps
 

@@ -98,6 +98,7 @@ func apply(ctx context.Context, original []byte, o *Options) ([]byte, error) {
 		return summary(c)
 	}
 	var out bytes.Buffer
+	//nolint:staticcheck // The builder API that replaces it has no pre-sign hook for the summary page and the larger signature slot (ADR 0001).
 	if err = sign.SignWithData(bytes.NewReader(original), &out, rdr, int64(len(original)), data); err != nil {
 		return nil, fmt.Errorf("seal: sign pdf: %w", err)
 	}

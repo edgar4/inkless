@@ -31,7 +31,7 @@ It does **not** prove who was at the keyboard, only that someone with your appli
 ## Install
 
 ```bash
-go install github.com/edgar4/inkless/cmd/inkless@latest   # Go 1.26+
+go install github.com/edgar4/inkless/cmd/inkless@latest   # Go 1.27+
 docker pull ghcr.io/edgar4/inkless:<version>              # signed multi-arch image
 docker compose up                                         # from a clone: zero-config dev stack
 ```

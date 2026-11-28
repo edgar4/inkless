@@ -12,7 +12,7 @@ pdfsign still builds the incremental update (summary page, signature field, DocM
 - pdfsign gets a placeholder signer and no TSA URL, so the real key signs once and `/M` is written. The slot is enlarged for the token.
 - Any `crypto.Signer` with an ECDSA (P-256, SHA-256) or RSA (PKCS#1 v1.5, SHA-256) certificate works.
 
-Reason: the `digitorus/pkcs7` version compatible with Go 1.26 always adds `signing-time`, and pdfsign hard-codes the SubFilter. Newer versions require Go 1.27 (ADR 0001), and upstream patches and `replace` are out of scope (`go install ...@version` must work). A fork of pdfsign's sign package (about 1500 lines) was rejected as more code to carry.
+Reason: pdfsign controls the CMS it writes, and the `digitorus/pkcs7` version first used always added `signing-time`. pdfsign also hard-codes the SubFilter. Upstream patches and `replace` are out of scope (`go install ...@version` must work). A fork of pdfsign's sign package (about 1500 lines) was rejected as more code to carry.
 
 ## Checks
 
