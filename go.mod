@@ -1,15 +1,13 @@
 module github.com/edgar4/inkless
 
-go 1.26.0
-
-toolchain go1.26.11
+go 1.27.0
 
 require (
 	github.com/aws/aws-sdk-go-v2/config v1.33.23
 	github.com/aws/aws-sdk-go-v2/service/kms v1.63.2
-	github.com/digitorus/pdf v0.2.0
-	github.com/digitorus/pdfsign v1.0.0-rc1
-	github.com/digitorus/pkcs7 v0.0.0-20250730155240-ffadbf3f398c
+	github.com/digitorus/pdf v0.3.0
+	github.com/digitorus/pdfsign v1.0.0
+	github.com/digitorus/pkcs7 v0.0.0-20260914070511-d678ea5ea03f
 	github.com/digitorus/timestamp v0.0.0-20250524132541-c45532741eea
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-sql-driver/mysql v1.11.0
