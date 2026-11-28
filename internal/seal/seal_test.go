@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/hex"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -174,18 +175,20 @@ func verifyFinal(t *testing.T, final []byte, pki *devpki.Set) {
 // timestamp sizes vary, including DER ending in zero bytes.
 func TestSealRepeated(t *testing.T) {
 	original := fixture.SyntheticPDF("Synthetic agreement for testing.")
+	var tsa http.Handler
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { tsa.ServeHTTP(w, r) }))
+	defer srv.Close()
 	for i := range 200 {
 		now := time.Now()
 		pki, err := devpki.New(now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		srv := httptest.NewServer(devpki.TSAHandler(pki.TSA, time.Now))
+		tsa = devpki.TSAHandler(pki.TSA, time.Now)
 		final, err := seal.Seal(context.Background(), original, seal.Options{
 			Signer: pki.Seal.Key, Chain: []*x509.Certificate{pki.Seal.Cert}, TSAURL: srv.URL, At: now,
 			Summary: []string{"Signing summary", "Synthetic line " + strconv.Itoa(i)},
 		})
-		srv.Close()
 		if err != nil {
 			t.Fatal(err)
 		}

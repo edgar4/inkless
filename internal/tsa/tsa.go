@@ -19,7 +19,9 @@ import (
 
 const maxResponseBytes = 1 << 20
 
-var defaultHTTP = &http.Client{Timeout: 30 * time.Second}
+// defaultHTTP is shared so connections to the authority are kept alive and
+// reused instead of opening a new one per timestamp.
+var defaultHTTP = &http.Client{Timeout: 30 * time.Second, Transport: http.DefaultTransport.(*http.Transport).Clone()}
 
 // Client requests timestamps from one RFC 3161 time-stamping authority.
 type Client struct {
@@ -57,7 +59,10 @@ func (c *Client) Timestamp(ctx context.Context, data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tsa: send request: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
+		_ = resp.Body.Close()
+	}()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
 		return nil, fmt.Errorf("tsa: read response: %w", err)
