@@ -1,12 +1,14 @@
 # Threat model
 
-Scope: Inkless v0.1, assurance level "email-verified simple electronic signature". This document states technical guarantees only. It makes no claim about legal effect in any jurisdiction.
+For security reviewers, operators and integrators deciding what Inkless can be relied on for. This page covers assets, actors, assumptions, threats and their mitigations, the precise guarantees, and residual risks.
+
+Scope: Inkless v0.1, assurance level "email-verified simple electronic signature". This page states technical properties only and makes no claim about legal effect in any jurisdiction. No system is completely secure. The goal is no known weakness, defence in depth, and an honest list of what remains.
 
 ## Assets
 
 - Stored documents and their digests (D0).
 - Request and signer state, and the event log.
-- Seal key, evidence signing key, key-list root key, webhook secrets, API keys.
+- The service key (seal and evidence), the offline key-list root, webhook secrets, API keys, and the code-hashing secret.
 - Final PDFs and evidence packages.
 - Personal data: signer names, emails, IP addresses, user agents.
 
@@ -16,48 +18,64 @@ Scope: Inkless v0.1, assurance level "email-verified simple electronic signature
 |---|---|---|
 | Integrating application | Asserting that its logged-in user is who it says | Proving control of the signer's email; anything after the session is issued |
 | Signer | Their own actions | Other signers' actions |
-| Inkless operator | Running the service | Changing evidence without detection after it is timestamped |
+| Inkless operator | Running the service and protecting its database and KMS access | Changing evidence without detection after it is timestamped |
 | TSA | Time | Anything else |
 | Verifier | Configuring trust anchors correctly | n/a |
 
+## Assumptions
+
+- TLS terminates in front of Inkless, at a reverse proxy or load balancer, with a valid certificate for `INKLESS_PUBLIC_URL`. If `INKLESS_TRUST_PROXY=true`, that proxy appends the client address to `X-Forwarded-For`.
+- Only the service identity can use the KMS key, and only the operator can read or write the database.
+- The key-list root key is kept offline. Verifiers obtain `root.txt` through a channel other than the packages.
+
 ## Threats and mitigations
 
-| Threat | Mitigation | Status |
-|---|---|---|
-| Forwarded or replayed session link | The link opens once, within 10 minutes, and binds the ceremony to that browser by an HttpOnly cookie for 30 minutes. Inkless's email code to the signer's address is still required. | I2 (tested) |
-| Replayed or guessed email code | 6 digits, HMAC-hashed at rest with a server secret, 10-minute expiry, 5 attempts, 3 sends per session, single use, bound to the session | I2 (tested) |
-| Wrong signer (a link reaches someone else) | Session refused unless the signer is `ready`/`viewed` and the assertion email equals the signer email. The code goes to the signer's address, not the requester's. | I2 |
-| Compromised integrator forging assertions | The assertion alone cannot sign. Inkless's own email code proves control of the address. Evidence stores the assertion as received, so a forged assertion stays visible. | I2 |
-| Document substitution | Upload requires `X-Expected-SHA256`. Documents are immutable. The ceremony serves the stored bytes and posts their digest back; sign rechecks it against D0. Evidence and seal bind D0 and D1. | I1 (verify), I2 |
-| Race: revoke vs sign, two tabs, expiry | One transaction rechecks state, expiry, turn, session, challenge and digest, and writes the request, session and challenge only if their versions are unchanged. Losers retry or get 409 and change nothing. Retries with the same session nonce return the first result. Tested on SQLite, PostgreSQL and MySQL. | I2, I3 (tested) |
-| Webhook spoofing and replay | Standard Webhooks HMAC, 5-minute timestamp window (`client.VerifyWebhook`), dedupe by id, ignore stale `sequence`, reconcile by GET. Webhook redirects are not followed. | I2 |
-| Malicious PDF (parser bugs, bombs) | In-process parsing with a 20 MiB and 200-page cap, panics recovered; encrypted, already signed and unsealable PDFs rejected at upload. The ceremony serves PDFs to the browser's own viewer with a restrictive CSP. The verifier caps zip entries, sizes and names. | I1 (verifier), I2 (upload) |
-| Storage leak | Documents, artifacts and personal data live in the database and are served only through the authenticated API or an active ceremony. Inkless does not encrypt columns itself: encryption at rest is the database and disk's job ([operations.md](operations.md)). API keys and codes are stored hashed. No document or personal data in URLs. | I2 (partial) |
-| Theft of signing keys | The service key lives in AWS KMS and is usable only through the service identity's `kms:Sign`; KMS logs every use. The key-list root stays offline. Key list with rotation and `compromised_at`. Evidence timestamped before compromise still passes; later evidence fails ([key-management.md](key-management.md)). | I1 (verifier logic), I3 (tested) |
-| Operator tampering with evidence | Hash-chained events, JWS over canonical evidence, independent RFC 3161 timestamp over the JWS, seal over the final PDF. Changes after the timestamp are detected. | I1 |
-| Verifier misconfiguration | Trust anchors are explicit inputs. Missing anchors give `indeterminate`, never `passed`. Root pinned by thumbprint. | I1 |
-| Downgrade of key list | Every list must be signed by the pinned root. The newest `issued_at` wins, so a verifier that supplies a newer list sees its compromise markings even if the package embeds an older one. | I1 |
+| Threat | Mitigation |
+|---|---|
+| Forwarded, prefetched or replayed session link | The link expires in 10 minutes and works once. GET only shows an interstitial page; the POST that consumes the link is CSRF-protected. The ceremony is then bound to that browser by an HttpOnly, SameSite cookie for 30 minutes. The email code to the signer's address is still required. |
+| Guessed email code | 6 digits, HMAC-hashed at rest with a server secret, 10-minute expiry, single use, bound to the session. Limits: 5 attempts and 3 sends per session; per signer and request across all sessions, 10 sessions, 10 sends and 10 failed codes, after which the signer is locked. The chance of guessing is at most about 10 in 10⁶ per signer and request. Mail failures do not consume a send. |
+| Wrong signer (a link reaches someone else) | A session is refused unless the signer may act and the assertion email equals the signer email. The code goes to the signer's address, not the requester's. |
+| Compromised integrator forging assertions | The assertion alone cannot sign: the email code proves control of the address. The evidence stores the assertion as received. |
+| Document substitution | Upload requires `X-Expected-SHA256`. Documents are immutable. Signing requires that the stored bytes were served to this session (recorded server-side), and rechecks the digest against D0. Evidence and seal bind D0 and D1. |
+| Races: revoke vs sign, two tabs, expiry | Each transaction rechecks state, expiry, turn, session, challenge and digest, and writes only if the stored versions are unchanged. Losers retry or get 409 and change nothing. Tested on SQLite, PostgreSQL and MySQL. |
+| Webhook spoofing and replay | Standard Webhooks HMAC with a constant-time comparison and a 5-minute window (`client.VerifyWebhook`). Receivers dedupe by id, ignore stale `sequence`, and reconcile by GET. Redirects are not followed. |
+| SSRF through webhook URLs | In production, connections to loopback, link-local (including cloud metadata), unspecified and multicast addresses are refused at dial time, after DNS resolution. Stored delivery errors are classified, with no URLs or credentials. |
+| Malicious PDF (parser bugs, bombs, hangs) | Uploads are capped at 20 MiB and 200 pages. A structural pre-scan rejects unbalanced or deeply nested objects before the PDF library parses anything, because that library can loop forever on some malformed input. Encrypted, already-signed and unsealable PDFs are rejected. The verifier locates signatures without parsing the PDF. The document is served with `Content-Security-Policy: sandbox`. Fuzz tests cover the upload checker, the verifier, the zip reader, key lists, event chains, webhooks and API JSON. |
+| Oversized or slow requests | Body limits on every handler (64 MiB for verify, 16 KiB for ceremony forms), 64 KiB of headers, header and body timeouts, and a 30-second verification limit. |
+| Browser attacks on the ceremony | A strict CSP: no inline script or style, no third-party origins, `frame-ancestors 'none'`, `form-action 'self'`, `base-uri 'none'`. Also `nosniff`, `Referrer-Policy: no-referrer`, COOP/CORP, `X-Frame-Options: DENY`, HSTS on https, `Cache-Control: no-store`, and CSRF nonces on every form. |
+| Spoofed client IP in evidence | `X-Forwarded-For` is used only with `INKLESS_TRUST_PROXY=true`. The right-most entry is taken and must parse as an IP; otherwise the socket address is used. |
+| Storage leak | API keys and signing codes are stored hashed. Documents, artifacts, personal data and webhook secrets are not encrypted by Inkless; encryption at rest is the database's and disk's job ([operations.md](operations.md)). No document or personal data in URLs. |
+| Leaks through logs and errors | Logs carry ids, routes and outcomes, never emails, codes (outside development mode), tokens, secrets or document content. Unexpected errors return `500 internal` with no detail and are logged with a request id. |
+| Theft of the signing key | The key stays in AWS KMS and is usable only through the service identity's `kms:Sign`; KMS logs every use. The key list records rotation and `compromised_at`. Evidence and seals timestamped before a compromise still pass, and later ones fail ([key-management.md](key-management.md)). |
+| Operator tampering with evidence | Hash-chained events, a JWS over canonical evidence, an independent RFC 3161 timestamp over the JWS, and a seal over the final PDF. Any change after the timestamp is detected. |
+| Verifier misconfiguration | Trust anchors are explicit inputs. Missing anchors give `indeterminate`, never `passed`. The root is pinned by thumbprint. |
+| Key-list downgrade | Every list must be signed by the pinned root, and the newest `issued_at` wins. A verifier that supplies a newer list sees its compromise markings even if the package embeds an older one. |
+| Insecure deployment | A non-local public URL requires https, KMS, an https TSA and an SMTP relay with TLS, or `serve` refuses to start. Development keys cannot be selected for a non-local URL. Development mode listens on 127.0.0.1 by default. |
+| Supply chain | Dependencies are pinned by `go.sum`, tools by `tools/go.sum`, base images by digest, and CI actions by commit SHA. Release images are signed with cosign and carry an SBOM and a provenance attestation. CI runs govulncheck, gosec (in golangci-lint) and a Trivy image scan that fails on high or critical findings. Builds use `-trimpath`. |
+| Container escape and tampering | Distroless static image, non-root user, no shell. The root filesystem can be mounted read-only, with one data volume. The compose file drops all capabilities and sets `no-new-privileges`. |
 
-## Guarantees (precise)
+## Guarantees
 
 If all six checks pass with correctly configured anchors:
 
 - `final.pdf` and `evidence.json` are byte-for-byte what Inkless sealed and signed.
-- `evidence.json` existed no later than the TSA's `genTime`, and it was signed with a key that was listed and not compromised at that time.
-- `final.pdf` begins with exactly the bytes signers were shown (D0).
-- Each signer's record shows a `signer.signed` event bound to D0, with consent to the recorded text version and a passed email code challenge.
+- `evidence.json` existed no later than the TSA's `genTime`, and it and the seal were signed with a key that was listed and not compromised at that time.
+- `final.pdf` begins with exactly the bytes the signers were shown (D0).
+- Each signer's record shows a `signer.signed` event bound to D0, with consent to the recorded text version and a passed email-code challenge.
 
 The checks do **not** show that the person at the keyboard was the named person. They show that someone with the application's session and access to the signer's inbox acted.
 
 ## Residual risks
 
-- Shared or compromised inboxes: email is a single factor.
-- An integrator and an inbox holder colluding.
-- An operator with key access can fabricate evidence before it is timestamped. Detection relies on the integrator mirroring events and on the timestamp ordering.
-- TSA compromise or misissuance.
-- Trust in pdfsign and the digitorus libraries (ADR 0001). The seal follows PAdES baseline B-T but has not been checked by the EU DSS validator (ADR 0007).
-- One KMS key signs both seal and evidence (ADR 0008); its compromise affects both.
-- SQLite is single-instance. Two `serve` processes on one SQLite file serialise writes but are not a supported deployment.
-- Verifiers who skip anchor configuration get `indeterminate` and may misread it.
-- Webhook secrets are stored in plain text (they are HMAC keys the service must use). A database leak exposes them; rotate after one.
-- Development mode writes codes to the log and uses synthetic keys stored in the database. `serve` selects it only for a local public URL without a KMS key, and refuses to start for any other URL without KMS, SMTP and TSA settings (ADR 0010). Anyone with database write access can change applications and published key material.
+- **Email is the only factor.** Shared or compromised inboxes, or an integrator colluding with an inbox holder, defeat attribution.
+- **Before the timestamp.** An operator with key and database access can fabricate evidence before it is timestamped. Detection relies on integrators mirroring events and on timestamp ordering.
+- **TSA trust.** A compromised or misissuing TSA can attest wrong times.
+- **One key for seal and evidence** (ADR 0008). Its compromise affects both.
+- **PDF parsing dependency.** The `digitorus/pdf` and pdfsign libraries are trusted. The structural pre-scan guards known hang patterns but cannot exclude every parser bug. It is also strict: it rejects some valid but unusual PDFs (for example object streams with filters other than Flate).
+- **PAdES validation.** The seal follows PAdES baseline B-T but has not been validated with the EU DSS validator (ADR 0007).
+- **Data at rest.** Webhook secrets are stored in plain text, because the service must use them as HMAC keys. A database leak exposes them, the stored documents and personal data; rotate the secrets after one. Idempotency records keep API responses for 24 hours, including session URLs, which expire after 10 minutes and still need the email code.
+- **No retention jobs.** Personal data stays until the operator deletes it ([operations.md](operations.md#retention)).
+- **No API rate limiting.** API keys are 256-bit random values, so guessing them is not practical, but a valid key can still generate load. Put a rate limit at the proxy if integrators are not fully trusted.
+- **Development mode logs codes.** Development mode writes signing codes to the log, with masked recipients. It is selected only for local URLs.
+- **SQLite deployments** are single-instance. Two `serve` processes on one file are not supported.
+- **Misreading results.** Verifiers who skip anchor configuration get `indeterminate`, and may misread it.

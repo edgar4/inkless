@@ -1,6 +1,6 @@
 # ADR 0010: Environment-only configuration
 
-Status: accepted, date 2026-11-28. Replaces `INKLESS_ENV`, `INKLESS_KEYS_DIR`, `INKLESS_BASE_URL` and `INKLESS_SECRET` from I2.
+Status: accepted, date 2026-11-28. Replaces `INKLESS_ENV`, `INKLESS_KEYS_DIR`, `INKLESS_BASE_URL` and `INKLESS_SECRET` used before v0.1.0-rc.1.
 
 ## Decision
 

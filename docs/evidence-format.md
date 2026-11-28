@@ -1,6 +1,8 @@
-# Evidence package format v1 (draft)
+# Evidence package format v1
 
-Identifier: `inkless-evidence/1`. Implemented by the `evidence` package and checked by `verify`. Draft until v0.1.0. Changes after that need a new format version.
+For anyone who stores, parses or independently verifies Inkless evidence packages. This page specifies the contents of `evidence.zip`, the canonical `evidence.json`, the event hash chain, the evidence signature and the signed key list.
+
+Identifier: `inkless-evidence/1`. The `evidence` package parses this format, `internal/pack` produces it, and `verify` checks it. The format is a draft until v0.1.0; after that, any change needs a new format version.
 
 ## What the package proves
 

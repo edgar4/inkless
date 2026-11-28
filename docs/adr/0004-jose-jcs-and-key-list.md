@@ -14,6 +14,6 @@ Status: accepted, date 2026-11-28
 - go-jose is the maintained JOSE library in the Go ecosystem, supports detached payloads and RFC 7638, and has no cgo.
 - Pinning a thumbprint instead of shipping a root public key keeps the CLI flag short and makes it easy to compare across channels.
 
-## Open for I3
+## Follow-up
 
-The offline root ceremony, `issued_at` monotonicity, and how verifiers obtain the newest list (`/.well-known/inkless/keys.json`; fetching it only when asked) are I3 work.
+Root key handling, rotation and compromise marking are in [key-management.md](../key-management.md). Verifiers obtain newer lists from `/.well-known/inkless/keys.json` or `inkless keys trust` and pass them with `-keys`; the verifier never fetches them itself.

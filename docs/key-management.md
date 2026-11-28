@@ -1,5 +1,7 @@
 # Key management
 
+For operators. This page covers the keys Inkless uses, initial setup, rotation, compromise handling and development keys.
+
 ## Keys
 
 | Key | Where | Signs | Trusted by verifiers through |
@@ -57,4 +59,4 @@ If the root key is compromised, create a new root and key list, and distribute t
 
 ## Development keys
 
-In development mode, `serve` generates a synthetic root, evidence key, seal CA and certificate, and test TSA on first start, and stores them in the database. They are refused for any non-local public URL. `inkless keys trust` exports their trust data like production keys.
+In development mode, `serve` generates a synthetic root, one P-256 key for seal and evidence (as in production), a seal CA and certificate, and a test TSA on first start, and stores them in the database. They are refused for any non-local public URL. `inkless keys trust` exports their trust data like production keys.

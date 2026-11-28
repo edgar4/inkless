@@ -4,11 +4,23 @@
 
 Report vulnerabilities privately through GitHub: **Security → Report a vulnerability** on [github.com/edgar4/inkless](https://github.com/edgar4/inkless/security/advisories/new). Do not open a public issue.
 
-Include the affected version or commit, the steps to reproduce, and the impact. Use synthetic data only; never send real documents, personal data or keys. You will get an acknowledgement and, once the issue is confirmed, a fix and an advisory. Credit is given unless you ask otherwise.
+Include the affected version or commit, the steps to reproduce, and the impact. Use synthetic data only; never send real documents, personal data or keys.
+
+| Step | Target |
+|---|---|
+| Acknowledgement | within 3 working days |
+| Assessment and severity | within 10 working days |
+| Fix for high or critical issues | within 30 days of confirmation |
+| Advisory and credit | when the fix is released, unless you ask not to be credited |
+
+These are targets for a volunteer-maintained project, not guarantees. If a target slips, you will be told why. Please allow up to 90 days before public disclosure, or less once a fix is released.
 
 ## Supported versions
 
-Only the latest release receives security fixes while the project is below v1.
+| Version | Security fixes |
+|---|---|
+| Latest `v0.x` release | yes |
+| Older `v0.x` releases and release candidates | no; upgrade |
 
 ## Scope
 

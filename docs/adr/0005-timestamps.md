@@ -11,4 +11,4 @@ Status: accepted, date 2026-11-28
 
 ## Open
 
-The production TSA is not chosen. Criteria: published policy, availability SLA, certificate chain verifiers can obtain, and ideally an EU qualified TSA. Use two TSAs if availability requires it. This decision is needed before I3.
+The production TSA is not chosen. Criteria: published policy, availability SLA, certificate chain verifiers can obtain, and ideally an EU qualified TSA. Use two TSAs if availability requires it. Production deployments configure their TSA with `INKLESS_TSA_URL` ([operations.md](../operations.md)); the operator chooses it against these criteria.

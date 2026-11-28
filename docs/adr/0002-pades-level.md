@@ -10,4 +10,4 @@ Target PAdES baseline **B-T** for v0.1: a CMS signature over the whole file with
 
 ## Former gap
 
-The I0 seal used `/SubFilter /adbe.pkcs7.detached` and a `signing-time` attribute. Resolved in [ADR 0007](0007-strict-pades.md).
+The first seal implementation used `/SubFilter /adbe.pkcs7.detached` and a `signing-time` attribute. Resolved in [ADR 0007](0007-strict-pades.md).

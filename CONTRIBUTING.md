@@ -13,17 +13,11 @@ Issues and pull requests are welcome. For anything larger than a fix, open an is
 ## Checks
 
 ```bash
-gofmt -l .
-go vet ./...
-go test ./...
+make ci       # what CI runs: tidy check, vet, lint, race tests, coverage, govulncheck, build
+make test-db  # storage and acceptance tests on SQLite, PostgreSQL and MySQL
+make fmt      # gofumpt and goimports
 ```
 
-Storage and acceptance tests run on SQLite by default. Changes to `storage/` or `internal/service/` must also pass on PostgreSQL and MySQL:
-
-```bash
-docker compose --profile test up -d postgres mysql
-INKLESS_TEST_POSTGRES_URL='postgres://postgres@127.0.0.1:15432/postgres?sslmode=disable' \
-INKLESS_TEST_MYSQL_URL='mysql://root@127.0.0.1:13306/' go test ./...
-```
+Changes to `storage/` or `internal/service/` must pass `make test-db`. Lint findings are fixed, not suppressed. A remaining `//nolint` names its linter and gives a reason. New packages or imports between packages need an entry in `internal/arch` ([docs/architecture.md](docs/architecture.md#dependency-rules)).
 
 By contributing you agree that your contribution is licensed under the Apache License 2.0.

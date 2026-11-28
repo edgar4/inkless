@@ -1,6 +1,6 @@
 # ADR 0009: Storage interface with SQLite default
 
-Status: accepted, date 2026-11-28. Replaces the Postgres-only store from I2.
+Status: accepted, date 2026-11-28. Replaces the PostgreSQL-only store of the first service implementation.
 
 ## Decision
 
