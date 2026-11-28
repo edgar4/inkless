@@ -3,3 +3,5 @@ HANDOFF.md
 /dist/
 *.key
 /tmp/
+inkless.db
+inkless.db-*

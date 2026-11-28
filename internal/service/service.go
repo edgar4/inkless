@@ -1,5 +1,5 @@
 // Package service implements signing requests, the ceremony state machine,
-// events, webhooks and artifacts on Postgres.
+// events, webhooks and artifacts on any storage.Store.
 package service
 
 import (
@@ -12,18 +12,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	mrand "math/rand/v2"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/edgar4/inkless/evidence"
 	"github.com/edgar4/inkless/internal/mail"
 	"github.com/edgar4/inkless/internal/pdf"
 	"github.com/edgar4/inkless/internal/signer"
 	"github.com/edgar4/inkless/internal/tsa"
+	"github.com/edgar4/inkless/storage"
 )
 
 const (
@@ -49,15 +49,16 @@ type Config struct {
 }
 
 type Service struct {
-	db  *pgxpool.Pool
-	cfg Config
-	tsa *tsa.Client
-	log *slog.Logger
-	// Now is the clock; tests replace it.
+	db         storage.Store
+	cfg        Config
+	tsa        *tsa.Client
+	log        *slog.Logger
+	finalizing sync.Map
+	// Now is the clock.
 	Now func() time.Time
 }
 
-func New(db *pgxpool.Pool, cfg Config) *Service {
+func New(db storage.Store, cfg Config) *Service {
 	if cfg.PDFLimits.MaxBytes == 0 {
 		cfg.PDFLimits = pdf.DefaultLimits
 	}
@@ -99,7 +100,7 @@ func AsError(err error) *Error {
 	if errors.As(err, &e) {
 		return e
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, storage.ErrNotFound) {
 		return errNotFound
 	}
 	return errf(500, "internal", "internal error")
@@ -130,8 +131,25 @@ func (s *Service) hmac(parts ...string) []byte {
 	return m.Sum(nil)
 }
 
-func (s *Service) tx(ctx context.Context, fn func(pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, s.db, fn)
+const txAttempts = 10
+
+// tx runs fn in a transaction, retrying the whole of it when a concurrent
+// change wins. fn must reset any state it sets outside the transaction.
+func (s *Service) tx(ctx context.Context, fn func(storage.Tx) error) error {
+	for attempt := 1; ; attempt++ {
+		err := s.db.Tx(ctx, fn)
+		if !errors.Is(err, storage.ErrConflict) {
+			return err
+		}
+		if attempt == txAttempts {
+			return errf(409, "conflict", "a concurrent change won; retry")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt) * time.Duration(1+mrand.IntN(5)) * time.Millisecond):
+		}
+	}
 }
 
 var _ evidence.Timestamper = (*tsa.Client)(nil)

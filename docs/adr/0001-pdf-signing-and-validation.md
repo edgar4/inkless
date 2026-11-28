@@ -20,6 +20,6 @@ Status: accepted (I0 spike), date 2026-11-28
 
 ## Consequences and gaps
 
-- pdfsign writes `/SubFilter /adbe.pkcs7.detached` and a `signing-time` signed attribute. PAdES baseline (ETSI EN 319 142-1) requires `ETSI.CAdES.detached` and no `signing-time`. See ADR 0002 for the plan.
+- pdfsign writes `/SubFilter /adbe.pkcs7.detached` and a `signing-time` signed attribute, which PAdES baseline (ETSI EN 319 142-1) forbids. Inkless replaces that CMS after pdfsign lays out the file; see ADR 0007.
 - It is a release candidate from a small maintainer team. Each upgrade must pass the seal tests and the committed fixture.
 - pdfcpu was not adopted for signing. It remains a candidate for PDF inspection and limits in I2 (page count, encryption detection).

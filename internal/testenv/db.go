@@ -5,88 +5,109 @@ package testenv
 
 import (
 	"context"
-	"errors"
+	"database/sql"
 	"fmt"
-	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"testing"
+	"time"
 
-	"github.com/jackc/pgx/v5"
+	driver "github.com/go-sql-driver/mysql"
+
+	"github.com/edgar4/inkless/storage"
+	"github.com/edgar4/inkless/storage/mysql"
+	_ "github.com/edgar4/inkless/storage/postgres"
+	_ "github.com/edgar4/inkless/storage/sqlite"
+	"github.com/edgar4/inkless/storage/storagetest"
 )
 
-// ErrNoDatabase means neither INKLESS_TEST_DATABASE_URL nor local Postgres
-// binaries (initdb, pg_ctl) are available.
-var ErrNoDatabase = errors.New("testenv: set INKLESS_TEST_DATABASE_URL or install Postgres (initdb, pg_ctl)")
+var serverURL = map[string]string{"postgres": "INKLESS_TEST_POSTGRES_URL", "mysql": "INKLESS_TEST_MYSQL_URL"}
 
-// Database returns the URL of a fresh, empty database and a cleanup func.
-// It uses INKLESS_TEST_DATABASE_URL (a role allowed to create databases) or
-// starts a temporary local cluster.
-func Database(ctx context.Context) (string, func(), error) {
-	base, stop := os.Getenv("INKLESS_TEST_DATABASE_URL"), func() {}
-	if base == "" {
-		var err error
-		if base, stop, err = startLocal(); err != nil {
-			return "", nil, err
+// Drivers returns the drivers to test: sqlite always, postgres and mysql
+// when INKLESS_TEST_POSTGRES_URL or INKLESS_TEST_MYSQL_URL is set (a user
+// that may create databases).
+func Drivers() []string {
+	out := []string{"sqlite"}
+	for _, d := range []string{"postgres", "mysql"} {
+		if os.Getenv(serverURL[d]) != "" {
+			out = append(out, d)
 		}
 	}
-	conn, err := pgx.Connect(ctx, base)
+	return out
+}
+
+// Database creates an empty database for driver and returns its URL and a
+// cleanup func.
+func Database(ctx context.Context, driverName string) (string, func(), error) {
+	if driverName == "sqlite" {
+		dir, err := os.MkdirTemp("", "inkless-sqlite-")
+		if err != nil {
+			return "", nil, err
+		}
+		return "sqlite:" + filepath.Join(dir, "inkless.db"), func() { os.RemoveAll(dir) }, nil
+	}
+	base := os.Getenv(serverURL[driverName])
+	if base == "" {
+		return "", nil, fmt.Errorf("testenv: %s not set", serverURL[driverName])
+	}
+	name := fmt.Sprintf("inkless_test_%d", time.Now().UnixNano())
+	var admin *sql.DB
+	var err error
+	switch driverName {
+	case "postgres":
+		admin, err = sql.Open("pgx", base)
+	case "mysql":
+		var cfg *driver.Config
+		if cfg, err = mysql.Config(base); err == nil {
+			c, cerr := driver.NewConnector(cfg)
+			if err = cerr; err == nil {
+				admin = sql.OpenDB(c)
+			}
+		}
+	default:
+		err = fmt.Errorf("testenv: unknown driver %q", driverName)
+	}
 	if err != nil {
-		stop()
 		return "", nil, err
 	}
-	defer conn.Close(ctx)
-	name := "inkless_test_" + randHex()
-	if _, err := conn.Exec(ctx, "CREATE DATABASE "+name); err != nil {
-		stop()
+	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+name); err != nil {
+		admin.Close()
 		return "", nil, err
 	}
 	u, err := url.Parse(base)
 	if err != nil {
-		stop()
+		admin.Close()
 		return "", nil, err
 	}
 	u.Path = "/" + name
+	drop := "DROP DATABASE IF EXISTS " + name
+	if driverName == "postgres" {
+		drop += " WITH (FORCE)"
+	}
 	return u.String(), func() {
-		if c, err := pgx.Connect(context.Background(), base); err == nil {
-			_, _ = c.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)")
-			c.Close(context.Background())
-		}
-		stop()
+		_, _ = admin.Exec(drop)
+		admin.Close()
 	}, nil
 }
 
-func startLocal() (string, func(), error) {
-	initdb, err1 := exec.LookPath("initdb")
-	pgctl, err2 := exec.LookPath("pg_ctl")
-	if err1 != nil || err2 != nil {
-		return "", nil, ErrNoDatabase
+// Conformance runs the storage conformance suite against driver, skipping
+// when its server URL is not configured.
+func Conformance(t *testing.T, driverName string) {
+	if driverName != "sqlite" && os.Getenv(serverURL[driverName]) == "" {
+		t.Skip(serverURL[driverName] + " not set")
 	}
-	dir, err := os.MkdirTemp("", "inkless-pg-")
-	if err != nil {
-		return "", nil, err
-	}
-	data := filepath.Join(dir, "data")
-	if out, err := exec.Command(initdb, "-D", data, "-U", "postgres", "-A", "trust", "-E", "UTF8", "--no-sync").CombinedOutput(); err != nil {
-		os.RemoveAll(dir)
-		return "", nil, fmt.Errorf("initdb: %v: %s", err, out)
-	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		os.RemoveAll(dir)
-		return "", nil, err
-	}
-	port := l.Addr().(*net.TCPAddr).Port
-	l.Close()
-	opts := fmt.Sprintf("-p %d -k %s -c listen_addresses=127.0.0.1 -c fsync=off -c max_connections=200", port, dir)
-	if out, err := exec.Command(pgctl, "-D", data, "-o", opts, "-l", filepath.Join(dir, "log"), "-w", "start").CombinedOutput(); err != nil {
-		os.RemoveAll(dir)
-		return "", nil, fmt.Errorf("pg_ctl start: %v: %s", err, out)
-	}
-	stop := func() {
-		_ = exec.Command(pgctl, "-D", data, "-m", "immediate", "-w", "stop").Run()
-		os.RemoveAll(dir)
-	}
-	return fmt.Sprintf("postgres://postgres@127.0.0.1:%d/postgres?sslmode=disable", port), stop, nil
+	storagetest.Run(t, func(t *testing.T) storage.Store {
+		u, cleanup, err := Database(context.Background(), driverName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := storage.Open(context.Background(), u)
+		if err != nil {
+			cleanup()
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close(); cleanup() })
+		return s
+	})
 }

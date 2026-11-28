@@ -1,43 +1,38 @@
-# Local development only: dev keys, a built-in test TSA, codes written to
-# the log instead of emailed. Not a production deployment.
+# Local development: SQLite in a volume, synthetic keys, a built-in test
+# TSA, and signing codes written to the log instead of emailed.
+#
+#   docker compose up
+#
+# The test profile starts PostgreSQL and MySQL for the storage tests:
+#
+#   docker compose --profile test up -d postgres mysql
+#   INKLESS_TEST_POSTGRES_URL='postgres://postgres@127.0.0.1:15432/postgres?sslmode=disable' \
+#   INKLESS_TEST_MYSQL_URL='mysql://root@127.0.0.1:13306/' go test ./...
 services:
-  db:
-    image: postgres:17
-    environment:
-      POSTGRES_DB: inkless
-      POSTGRES_USER: inkless
-      POSTGRES_HOST_AUTH_METHOD: trust
-    volumes:
-      - db:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD", "pg_isready", "-U", "inkless"]
-      interval: 2s
-      retries: 30
-
-  keys:
-    build: .
-    command: ["keys", "dev-init", "-dir", "/keys"]
-    volumes:
-      - keys:/keys
-
   inkless:
     build: .
-    depends_on:
-      db:
-        condition: service_healthy
-      keys:
-        condition: service_completed_successfully
     environment:
-      INKLESS_ENV: development
-      INKLESS_DATABASE_URL: postgres://inkless@db:5432/inkless?sslmode=disable
-      INKLESS_KEYS_DIR: /keys
-      INKLESS_BASE_URL: http://localhost:${INKLESS_PORT:-8080}
-      INKLESS_TSA_URL: http://localhost:8080/dev/tsa
+      INKLESS_PUBLIC_URL: http://localhost:${INKLESS_PORT:-8080}
     ports:
       - "${INKLESS_PORT:-8080}:8080"
     volumes:
-      - keys:/keys:ro
+      - data:/data
+
+  postgres:
+    profiles: [test]
+    image: postgres:17
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "127.0.0.1:15432:5432"
+
+  mysql:
+    profiles: [test]
+    image: mysql:8.4
+    environment:
+      MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+    ports:
+      - "127.0.0.1:13306:3306"
 
 volumes:
-  db:
-  keys:
+  data:

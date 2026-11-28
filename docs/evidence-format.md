@@ -84,6 +84,8 @@ Flattened JWS JSON serialisation, ES256, protected header with `jwk` = root publ
 
 Verifiers pin the root's RFC 7638 SHA-256 thumbprint (base64url). A key is usable at time t if `not_before <= t`, `t <= not_after` (when set), and `t < compromised_at` (when set).
 
+`status` is informational; validity comes from the times. When several lists signed by the pinned root are available, verifiers use the one with the latest `issued_at`. Lists are produced with `inkless keys` ([key-management.md](key-management.md)).
+
 ## Order of production
 
 1. Seal `original.pdf` into `final.pdf` (incremental update with signature timestamp). Compute D1.

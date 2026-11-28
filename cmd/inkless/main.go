@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -16,24 +17,29 @@ import (
 )
 
 const usage = `usage:
-  inkless verify [flags] <evidence.zip | final.pdf>
   inkless serve
-  inkless app create -name NAME [-origin URL]... [-webhook-url URL] [-color #rrggbb]
-  inkless keys dev-init -dir DIR
+  inkless verify [-root T] [-keys FILE]... [-seal-ca FILE] [-tsa-ca FILE] [-json] FILE
+  inkless apps create -name NAME [-origin URL]... [-webhook-url URL] [-color #rrggbb]
+  inkless apps list
+  inkless apps update [-name N] [-origin URL]... [-webhook-url URL] [-color C] APP_ID
+  inkless apps rotate-key APP_ID
+  inkless apps rotate-secret [-overlap 24h] APP_ID
+  inkless keys root -out root.key
+  inkless keys add -root root.key -list keys.json -kid KID (-kms KEY_ID | -public pub.pem) [-overlap 24h]
+  inkless keys compromise -root root.key -list keys.json -kid KID [-at RFC3339]
+  inkless keys csr -kms KEY_ID -cn NAME
+  inkless keys publish [-list keys.json] [-chain seal-chain.pem] [-seal-ca FILE] [-tsa-ca FILE]
+  inkless keys trust -out DIR
 
-serve and app create read INKLESS_DATABASE_URL. serve also reads
-INKLESS_ENV (production|development, default production), INKLESS_KEYS_DIR,
-INKLESS_ADDR (:8080), INKLESS_BASE_URL, INKLESS_SECRET (32+ bytes),
-INKLESS_TSA_URL and INKLESS_TRUST_PROXY. Until I3 adds KMS signing, serve
-runs only with INKLESS_ENV=development and dev keys from keys dev-init.
+Configuration is read from the environment; see the README. serve, apps
+and keys publish|trust use INKLESS_DATABASE_URL (default sqlite:inkless.db).
 
-verify flags (before the file):
+verify checks an evidence package (.zip) or a sealed PDF:
   -root THUMBPRINT  pinned key-list root (RFC 7638 SHA-256 thumbprint, base64url)
   -keys FILE        additional signed key list, e.g. a newer keys.json (repeatable)
   -seal-ca FILE     PEM trust anchors for the seal certificate
   -tsa-ca FILE      PEM trust anchors for timestamp authorities
   -json             print the report as JSON
-
 Exit status: 0 when no check failed, 1 when any check failed, 2 on usage errors.
 `
 
@@ -44,7 +50,6 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	cmd := strings.Join(args[:min(len(args), 2)], " ")
 	var err error
 	switch {
 	case len(args) > 0 && args[0] == "verify":
@@ -55,11 +60,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return code
 	case len(args) == 1 && args[0] == "serve":
 		err = runServe(stderr)
-	case cmd == "app create":
-		err = runAppCreate(args[2:], stdout, stderr)
-	case cmd == "keys dev-init":
-		err = runKeysDevInit(args[2:], stderr)
+	case len(args) > 1 && args[0] == "apps":
+		err = runApps(args[1], args[2:], stdout, stderr)
+	case len(args) > 1 && args[0] == "keys":
+		err = runKeys(args[1], args[2:], stdout, stderr)
 	default:
+		err = errUsage
+	}
+	if errors.Is(err, errUsage) || errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
@@ -69,6 +77,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	return 0
 }
+
+var errUsage = errors.New("usage")
 
 type multi []string
 

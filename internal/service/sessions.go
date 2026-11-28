@@ -13,11 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/edgar4/inkless/client"
 	"github.com/edgar4/inkless/evidence"
 	"github.com/edgar4/inkless/internal/mail"
+	"github.com/edgar4/inkless/storage"
 )
 
 var (
@@ -39,21 +38,16 @@ func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assert
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Fragment != "" || u.User != nil {
 		return nil, errf(422, "return_url_not_allowed", "return_url must be an absolute http(s) URL without fragment")
 	}
-	var origins []string
-	if err := s.db.QueryRow(ctx, `SELECT allowed_origins FROM applications WHERE id=$1`, app).Scan(&origins); err != nil {
+	compact, err := json.Marshal(assertion)
+	if err != nil {
 		return nil, err
 	}
-	if !slices.Contains(origins, u.Scheme+"://"+u.Host) {
-		return nil, errf(422, "return_url_not_allowed", "return_url origin is not allowed for this application")
-	}
-	var compact strings.Builder
-	if b, err := json.Marshal(json.RawMessage(assertion)); err == nil {
-		compact.Write(b)
-	}
-
 	tok := token()
 	out := &client.Session{}
 	err = s.withRequest(ctx, app, id, func(t *rtx) error {
+		if !slices.Contains(t.app.AllowedOrigins, u.Scheme+"://"+u.Host) {
+			return errf(422, "return_url_not_allowed", "return_url origin is not allowed for this application")
+		}
 		if !t.open() {
 			return errRequestClosed
 		}
@@ -72,9 +66,8 @@ func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assert
 		}
 		out.URL = strings.TrimRight(s.cfg.BaseURL, "/") + "/s/" + tok
 		out.ExpiresAt = t.now.Add(LinkTTL)
-		_, err := t.Exec(ctx, `INSERT INTO sessions (id, token_hash, request_id, signer_ref, assertion, return_url, nonce, created_at, link_expires_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, newID("ses"), sha(tok), id, ref, []byte(compact.String()), returnURL, token(), t.now, out.ExpiresAt)
-		return err
+		return t.x.InsertSession(ctx, &storage.Session{ID: newID("ses"), TokenHash: sha(tok), RequestID: id, SignerRef: ref, Assertion: compact,
+			ReturnURL: returnURL, Nonce: token(), CreatedAt: t.now, LinkExpiresAt: out.ExpiresAt})
 	})
 	if err != nil {
 		return nil, err
@@ -86,59 +79,45 @@ func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assert
 // carries the ceremony from here on.
 func (s *Service) OpenSession(ctx context.Context, tok, ip, ua string) (string, error) {
 	secret := token()
-	now := s.now()
-	tag, err := s.db.Exec(ctx, `UPDATE sessions SET opened_at=$2, browser_hash=$3, ceremony_expires_at=$4, ip=$5, user_agent=$6
-		WHERE token_hash=$1 AND opened_at IS NULL AND link_expires_at > $2`, sha(tok), now, sha(secret), now.Add(CeremonyTTL), ip, ua)
+	err := s.tx(ctx, func(x storage.Tx) error {
+		ss, err := x.SessionByToken(ctx, sha(tok))
+		if errors.Is(err, storage.ErrNotFound) {
+			return errLinkInvalid
+		}
+		if err != nil {
+			return err
+		}
+		now := s.now()
+		if ss.OpenedAt != nil || !now.Before(ss.LinkExpiresAt) {
+			return errLinkInvalid
+		}
+		exp := now.Add(CeremonyTTL)
+		ss.OpenedAt, ss.BrowserHash, ss.CeremonyExpiresAt, ss.IP, ss.UserAgent = &now, sha(secret), &exp, ip, ua
+		return x.UpdateSession(ctx, ss)
+	})
 	if err != nil {
 		return "", err
-	}
-	if tag.RowsAffected() != 1 {
-		return "", errLinkInvalid
 	}
 	return secret, nil
 }
 
-type session struct {
-	ID, RequestID, SignerRef, Nonce, ReturnURL, Outcome string
-	Assertion                                           []byte
-	Expires                                             time.Time
-	CodeSends                                           int
-}
-
-func (s *Service) session(ctx context.Context, q querier, secret string, lock bool) (*session, error) {
-	sql := `SELECT id, request_id, signer_ref, nonce, return_url, outcome, assertion, ceremony_expires_at, code_sends FROM sessions WHERE browser_hash=$1`
-	if lock {
-		sql += " FOR UPDATE"
-	}
-	var ss session
-	err := q.QueryRow(ctx, sql, sha(secret)).Scan(&ss.ID, &ss.RequestID, &ss.SignerRef, &ss.Nonce, &ss.ReturnURL, &ss.Outcome, &ss.Assertion, &ss.Expires, &ss.CodeSends)
-	if errors.Is(err, pgx.ErrNoRows) || secret == "" {
+func (s *Service) session(ctx context.Context, x storage.Tx, secret string) (*storage.Session, error) {
+	if secret == "" {
 		return nil, errSessionInvalid
 	}
-	return &ss, err
-}
-
-type challenge struct {
-	ID       string
-	Hash     []byte
-	Expires  time.Time
-	Attempts int
-	Passed   bool
-	Used     bool
-}
-
-func latestChallenge(ctx context.Context, q querier, sessionID string, lock bool) (*challenge, error) {
-	sql := `SELECT id, code_hash, expires_at, attempts, passed_at IS NOT NULL, used_at IS NOT NULL FROM challenges
-		WHERE session_id=$1 AND NOT superseded ORDER BY created_at DESC LIMIT 1`
-	if lock {
-		sql += " FOR UPDATE"
+	ss, err := x.SessionByBrowser(ctx, sha(secret))
+	if errors.Is(err, storage.ErrNotFound) || (err == nil && ss.CeremonyExpiresAt == nil) {
+		return nil, errSessionInvalid
 	}
-	var c challenge
-	err := q.QueryRow(ctx, sql, sessionID).Scan(&c.ID, &c.Hash, &c.Expires, &c.Attempts, &c.Passed, &c.Used)
-	if errors.Is(err, pgx.ErrNoRows) {
+	return ss, err
+}
+
+func latestChallenge(ctx context.Context, x storage.Tx, sessionID string) (*storage.Challenge, error) {
+	c, err := x.LatestChallenge(ctx, sessionID)
+	if errors.Is(err, storage.ErrNotFound) {
 		return nil, nil
 	}
-	return &c, err
+	return c, err
 }
 
 // Ceremony is what the signing pages render.
@@ -167,79 +146,90 @@ type Ceremony struct {
 }
 
 func (s *Service) Ceremony(ctx context.Context, secret string) (*Ceremony, error) {
-	ss, err := s.session(ctx, s.db, secret, false)
-	if err != nil {
-		return nil, err
-	}
-	v, err := loadView(ctx, s.db, "", ss.RequestID)
-	if err != nil {
-		return nil, err
-	}
-	c := &Ceremony{Nonce: ss.Nonce, Locale: v.Locale, RequestID: v.ID, Outcome: ss.Outcome,
-		CodeSendsLeft: CodeSends - ss.CodeSends, DocumentSHA256: v.Document.SHA256, Pages: v.Document.Pages,
-		ConsentVersion: v.ConsentVersion, ConsentText: ConsentText(v.ConsentVersion, v.Locale)}
-	if err := s.db.QueryRow(ctx, `SELECT a.name, a.brand_color FROM applications a JOIN signing_requests r ON r.application_id=a.id WHERE r.id=$1`, v.ID).Scan(&c.AppName, &c.BrandColor); err != nil {
-		return nil, err
-	}
-	var sg client.Signer
-	for _, x := range v.Signers {
-		if x.Ref == ss.SignerRef {
-			sg = x
+	var c *Ceremony
+	err := s.tx(ctx, func(x storage.Tx) error {
+		ss, err := s.session(ctx, x, secret)
+		if err != nil {
+			return err
 		}
-	}
-	c.SignerName, c.SignerState, c.MaskedEmail = sg.Name, sg.State, maskEmail(sg.Email)
-	if ss.Outcome != "" {
-		c.ReturnURL = returnWith(ss.ReturnURL, v.ID, ss.Outcome)
-		return c, nil
-	}
-	now := s.now()
-	switch {
-	case !now.Before(ss.Expires):
-		c.Closed = "session_expired"
-	case v.State != client.StateIssued && v.State != client.StatePartiallySigned:
-		c.Closed = "request_" + v.State
-	case !now.Before(v.ExpiresAt):
-		c.Closed = "request_expired"
-	case sg.State == client.SignerWaiting:
-		c.Closed = "not_your_turn"
-	case sg.State != client.SignerReady && sg.State != client.SignerViewed:
-		c.Closed = "signer_" + sg.State
-	default:
-		c.Open = true
-	}
-	ch, err := latestChallenge(ctx, s.db, ss.ID, false)
-	if err != nil {
-		return nil, err
-	}
-	switch {
-	case ch == nil:
-		c.Challenge = "none"
-	case ch.Passed && !ch.Used:
-		c.Challenge = "passed"
-	case ch.Attempts >= CodeAttempts:
-		c.Challenge = "locked"
-	case !now.Before(ch.Expires):
-		c.Challenge = "expired"
-	default:
-		c.Challenge, c.AttemptsLeft = "pending", CodeAttempts-ch.Attempts
-	}
-	return c, nil
+		r, err := x.Request(ctx, ss.RequestID)
+		if err != nil {
+			return err
+		}
+		d, err := x.Document(ctx, r.DocumentID)
+		if err != nil {
+			return err
+		}
+		a, err := x.Application(ctx, r.ApplicationID)
+		if err != nil {
+			return err
+		}
+		c = &Ceremony{Nonce: ss.Nonce, AppName: a.Name, BrandColor: a.BrandColor, Locale: r.Locale, RequestID: r.ID, Outcome: ss.Outcome,
+			CodeSendsLeft: CodeSends - ss.CodeSends, DocumentSHA256: d.SHA256, Pages: d.Pages,
+			ConsentVersion: r.ConsentVersion, ConsentText: ConsentText(r.ConsentVersion, r.Locale)}
+		var sg storage.Signer
+		for _, x := range r.Signers {
+			if x.Ref == ss.SignerRef {
+				sg = x
+			}
+		}
+		c.SignerName, c.SignerState, c.MaskedEmail = sg.Name, sg.State, maskEmail(sg.Email)
+		if ss.Outcome != "" {
+			c.ReturnURL = returnWith(ss.ReturnURL, r.ID, ss.Outcome)
+			return nil
+		}
+		now := s.now()
+		switch {
+		case !now.Before(*ss.CeremonyExpiresAt):
+			c.Closed = "session_expired"
+		case r.State != client.StateIssued && r.State != client.StatePartiallySigned:
+			c.Closed = "request_" + r.State
+		case !now.Before(r.ExpiresAt):
+			c.Closed = "request_expired"
+		case sg.State == client.SignerWaiting:
+			c.Closed = "not_your_turn"
+		case sg.State != client.SignerReady && sg.State != client.SignerViewed:
+			c.Closed = "signer_" + sg.State
+		default:
+			c.Open = true
+		}
+		ch, err := latestChallenge(ctx, x, ss.ID)
+		if err != nil {
+			return err
+		}
+		switch {
+		case ch == nil:
+			c.Challenge = "none"
+		case ch.PassedAt != nil && ch.UsedAt == nil:
+			c.Challenge = "passed"
+		case ch.Attempts >= CodeAttempts:
+			c.Challenge = "locked"
+		case !now.Before(ch.ExpiresAt):
+			c.Challenge = "expired"
+		default:
+			c.Challenge, c.AttemptsLeft = "pending", CodeAttempts-ch.Attempts
+		}
+		return nil
+	})
+	return c, err
 }
 
 // SendCode emails a new 6-digit code to the signer's own address.
 func (s *Service) SendCode(ctx context.Context, secret string) error {
 	var msg mail.Message
-	err := s.tx(ctx, func(tx pgx.Tx) error {
-		ss, err := s.session(ctx, tx, secret, true)
+	err := s.tx(ctx, func(x storage.Tx) error {
+		msg = mail.Message{}
+		ss, err := s.session(ctx, x, secret)
 		if err != nil {
 			return err
 		}
-		if err := s.usable(ctx, tx, ss); err != nil {
+		r, err := s.usable(ctx, x, ss)
+		if err != nil {
 			return err
 		}
-		if ch, err := latestChallenge(ctx, tx, ss.ID, false); err != nil {
+		if ch, err := latestChallenge(ctx, x, ss.ID); err != nil {
 			return err
-		} else if ch != nil && ch.Passed && !ch.Used {
+		} else if ch != nil && ch.PassedAt != nil && ch.UsedAt == nil {
 			return nil
 		}
 		if ss.CodeSends >= CodeSends {
@@ -250,22 +240,22 @@ func (s *Service) SendCode(ctx context.Context, secret string) error {
 			return err
 		}
 		code, chID, now := fmt.Sprintf("%06d", n), newID("chl"), s.now()
-		if _, err := tx.Exec(ctx, `UPDATE challenges SET superseded=true WHERE session_id=$1`, ss.ID); err != nil {
+		ss.CodeSends++
+		if err := x.UpdateSession(ctx, ss); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO challenges (id, session_id, code_hash, created_at, expires_at) VALUES ($1,$2,$3,$4,$5)`,
-			chID, ss.ID, s.hmac("code", chID, code), now, now.Add(CodeTTL)); err != nil {
+		if err := x.InsertChallenge(ctx, &storage.Challenge{ID: chID, SessionID: ss.ID, CodeHash: s.hmac("code", chID, code), CreatedAt: now, ExpiresAt: now.Add(CodeTTL)}); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE sessions SET code_sends = code_sends + 1 WHERE id=$1`, ss.ID); err != nil {
+		a, err := x.Application(ctx, r.ApplicationID)
+		if err != nil {
 			return err
 		}
-		var email, appName, locale string
-		if err := tx.QueryRow(ctx, `SELECT s.email, a.name, r.locale FROM signers s JOIN signing_requests r ON r.id=s.request_id
-			JOIN applications a ON a.id=r.application_id WHERE s.request_id=$1 AND s.ref=$2`, ss.RequestID, ss.SignerRef).Scan(&email, &appName, &locale); err != nil {
-			return err
+		for _, sg := range r.Signers {
+			if sg.Ref == ss.SignerRef {
+				msg = codeMessage(sg.Email, a.Name, r.Locale, code)
+			}
 		}
-		msg = codeMessage(email, appName, locale, code)
 		return nil
 	})
 	if err != nil || msg.To == "" {
@@ -277,35 +267,36 @@ func (s *Service) SendCode(ctx context.Context, secret string) error {
 // VerifyCode checks a code. Each attempt counts, even a wrong one.
 func (s *Service) VerifyCode(ctx context.Context, secret, code string) error {
 	var result error
-	err := s.tx(ctx, func(tx pgx.Tx) error {
-		ss, err := s.session(ctx, tx, secret, true)
+	err := s.tx(ctx, func(x storage.Tx) error {
+		result = nil
+		ss, err := s.session(ctx, x, secret)
 		if err != nil {
 			return err
 		}
-		if err := s.usable(ctx, tx, ss); err != nil {
+		if _, err := s.usable(ctx, x, ss); err != nil {
 			return err
 		}
-		ch, err := latestChallenge(ctx, tx, ss.ID, true)
+		now := s.now()
+		ch, err := latestChallenge(ctx, x, ss.ID)
 		switch {
 		case err != nil:
 			return err
 		case ch == nil:
 			return errf(409, "no_code", "request a code first")
-		case ch.Passed:
+		case ch.PassedAt != nil:
 			return nil
 		case ch.Attempts >= CodeAttempts:
 			return errf(429, "code_locked", "too many wrong codes; request a new code")
-		case !s.now().Before(ch.Expires):
+		case !now.Before(ch.ExpiresAt):
 			return errf(410, "code_expired", "the code has expired; request a new code")
 		}
-		ok := hmac.Equal(ch.Hash, s.hmac("code", ch.ID, strings.TrimSpace(code)))
-		if _, err := tx.Exec(ctx, `UPDATE challenges SET attempts = attempts + 1, passed_at = CASE WHEN $2 THEN $3::timestamptz END WHERE id=$1`, ch.ID, ok, s.now()); err != nil {
-			return err
-		}
-		if !ok {
+		ch.Attempts++
+		if hmac.Equal(ch.CodeHash, s.hmac("code", ch.ID, strings.TrimSpace(code))) {
+			ch.PassedAt = &now
+		} else {
 			result = errf(422, "code_incorrect", "the code is incorrect")
 		}
-		return nil
+		return x.UpdateChallenge(ctx, ch)
 	})
 	if err != nil {
 		return err
@@ -313,39 +304,40 @@ func (s *Service) VerifyCode(ctx context.Context, secret, code string) error {
 	return result
 }
 
-// usable checks that the session may still act; it does not lock the request.
-func (s *Service) usable(ctx context.Context, q querier, ss *session) error {
+// usable checks that the session may still act and returns its request.
+func (s *Service) usable(ctx context.Context, x storage.Tx, ss *storage.Session) (*storage.Request, error) {
 	if ss.Outcome != "" {
-		return errf(409, "session_finished", "this session is finished")
+		return nil, errf(409, "session_finished", "this session is finished")
 	}
-	if !s.now().Before(ss.Expires) {
-		return errSessionExpired
+	now := s.now()
+	if !now.Before(*ss.CeremonyExpiresAt) {
+		return nil, errSessionExpired
 	}
-	v, err := loadView(ctx, q, "", ss.RequestID)
-	if err != nil {
-		return err
-	}
-	if v.State != client.StateIssued && v.State != client.StatePartiallySigned {
-		return errRequestClosed
-	}
-	if !s.now().Before(v.ExpiresAt) {
-		return errExpired
-	}
-	for _, sg := range v.Signers {
-		if sg.Ref == ss.SignerRef && sg.State != client.SignerReady && sg.State != client.SignerViewed {
-			return errf(409, "signer_not_ready", "signer is %s", sg.State)
-		}
-	}
-	return nil
-}
-
-// passed reports whether the session holds a passed, unused challenge.
-func (s *Service) passed(ctx context.Context, q querier, ss *session, lock bool) (*challenge, error) {
-	ch, err := latestChallenge(ctx, q, ss.ID, lock)
+	r, err := x.Request(ctx, ss.RequestID)
 	if err != nil {
 		return nil, err
 	}
-	if ch == nil || !ch.Passed || ch.Used {
+	if r.State != client.StateIssued && r.State != client.StatePartiallySigned {
+		return nil, errRequestClosed
+	}
+	if !now.Before(r.ExpiresAt) {
+		return nil, errExpired
+	}
+	for _, sg := range r.Signers {
+		if sg.Ref == ss.SignerRef && sg.State != client.SignerReady && sg.State != client.SignerViewed {
+			return nil, errf(409, "signer_not_ready", "signer is %s", sg.State)
+		}
+	}
+	return r, nil
+}
+
+// passed returns the session's passed, unused challenge.
+func passed(ctx context.Context, x storage.Tx, ss *storage.Session) (*storage.Challenge, error) {
+	ch, err := latestChallenge(ctx, x, ss.ID)
+	if err != nil {
+		return nil, err
+	}
+	if ch == nil || ch.PassedAt == nil || ch.UsedAt != nil {
 		return nil, errf(409, "challenge_required", "verify the email code first")
 	}
 	return ch, nil
@@ -353,32 +345,36 @@ func (s *Service) passed(ctx context.Context, q querier, ss *session, lock bool)
 
 // Document returns the exact stored PDF for review after the code passed.
 func (s *Service) Document(ctx context.Context, secret string) ([]byte, error) {
-	ss, err := s.session(ctx, s.db, secret, false)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.usable(ctx, s.db, ss); err != nil {
-		return nil, err
-	}
-	if _, err := s.passed(ctx, s.db, ss, false); err != nil {
-		return nil, err
-	}
 	var b []byte
-	err = s.db.QueryRow(ctx, `SELECT d.content FROM documents d JOIN signing_requests r ON r.document_id=d.id WHERE r.id=$1`, ss.RequestID).Scan(&b)
+	err := s.tx(ctx, func(x storage.Tx) error {
+		ss, err := s.session(ctx, x, secret)
+		if err != nil {
+			return err
+		}
+		r, err := s.usable(ctx, x, ss)
+		if err != nil {
+			return err
+		}
+		if _, err := passed(ctx, x, ss); err != nil {
+			return err
+		}
+		b, err = x.DocumentContent(ctx, r.DocumentID)
+		return err
+	})
 	return b, err
 }
 
 // MarkViewed records signer.viewed the first time the review is shown.
 func (s *Service) MarkViewed(ctx context.Context, secret, ip, ua string) error {
-	return s.tx(ctx, func(tx pgx.Tx) error {
-		ss, err := s.session(ctx, tx, secret, true)
+	return s.tx(ctx, func(x storage.Tx) error {
+		ss, err := s.session(ctx, x, secret)
 		if err != nil {
 			return err
 		}
-		if _, err := s.passed(ctx, tx, ss, false); err != nil {
+		if _, err := passed(ctx, x, ss); err != nil {
 			return err
 		}
-		t, err := s.lock(ctx, tx, "", ss.RequestID)
+		t, err := s.load(ctx, x, "", ss.RequestID)
 		if err != nil {
 			return err
 		}
@@ -404,13 +400,15 @@ type Submission struct {
 	UserAgent      string
 }
 
-// Submit signs or declines in one transaction that locks the session and the
-// request and rechecks every precondition. A retry with the same session
-// returns the first outcome.
+// Submit signs or declines in one transaction that rechecks every
+// precondition and writes the session, the challenge and the request only
+// if none of them changed since they were read. A retry with the same
+// session returns the first outcome.
 func (s *Service) Submit(ctx context.Context, secret string, sub Submission) (string, error) {
 	var redirect, completed string
-	err := s.tx(ctx, func(tx pgx.Tx) error {
-		ss, err := s.session(ctx, tx, secret, true)
+	err := s.tx(ctx, func(x storage.Tx) error {
+		redirect, completed = "", ""
+		ss, err := s.session(ctx, x, secret)
 		if err != nil {
 			return err
 		}
@@ -421,12 +419,12 @@ func (s *Service) Submit(ctx context.Context, secret string, sub Submission) (st
 			redirect = returnWith(ss.ReturnURL, ss.RequestID, ss.Outcome)
 			return nil
 		}
-		t, err := s.lock(ctx, tx, "", ss.RequestID)
+		t, err := s.load(ctx, x, "", ss.RequestID)
 		if err != nil {
 			return err
 		}
 		switch {
-		case !t.now.Before(ss.Expires):
+		case !t.now.Before(*ss.CeremonyExpiresAt):
 			return errSessionExpired
 		case !t.open():
 			return errRequestClosed
@@ -440,16 +438,19 @@ func (s *Service) Submit(ctx context.Context, secret string, sub Submission) (st
 		if sg.State != client.SignerReady && sg.State != client.SignerViewed {
 			return errf(409, "signer_not_ready", "signer is %s", sg.State)
 		}
-		ch, err := s.passed(ctx, tx, ss, true)
+		ch, err := passed(ctx, x, ss)
 		if err != nil {
 			return err
 		}
-		d0 := t.r.Document.SHA256
-		if sub.DocumentSHA256 != d0 {
+		d, err := x.Document(ctx, t.r.DocumentID)
+		if err != nil {
+			return err
+		}
+		if sub.DocumentSHA256 != d.SHA256 {
 			return errf(409, "document_mismatch", "the reviewed document is not the stored document")
 		}
 		data := evidence.SignedData{
-			DocumentSHA256: d0,
+			DocumentSHA256: d.SHA256,
 			Consent:        evidence.ConsentRecord{Version: t.r.ConsentVersion, Accepted: sub.Consent},
 			Challenge:      evidence.Challenge{Method: evidence.ChallengeEmail, Result: evidence.ChallengePassed, Attempts: ch.Attempts},
 			Assertion:      ss.Assertion,
@@ -493,10 +494,12 @@ func (s *Service) Submit(ctx context.Context, secret string, sub Submission) (st
 				}
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE challenges SET used_at=$2 WHERE id=$1`, ch.ID, t.now); err != nil {
+		ss.Outcome, ss.OutcomeAt = outcome, &t.now
+		if err := x.UpdateSession(ctx, ss); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE sessions SET outcome=$2, outcome_at=$3 WHERE id=$1`, ss.ID, outcome, t.now); err != nil {
+		ch.UsedAt = &t.now
+		if err := x.UpdateChallenge(ctx, ch); err != nil {
 			return err
 		}
 		redirect = returnWith(ss.ReturnURL, ss.RequestID, outcome)

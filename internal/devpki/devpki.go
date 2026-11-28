@@ -8,7 +8,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -41,7 +40,7 @@ type Set struct {
 }
 
 // New creates a full development PKI valid from now-1h for one year.
-// The seal key is RSA-3072 (ADR 0003); every other key is P-256.
+// Every key is P-256, as in production (ADR 0008).
 func New(now time.Time) (*Set, error) {
 	var s Set
 	var err error
@@ -50,7 +49,7 @@ func New(now time.Time) (*Set, error) {
 	if s.SealRoot, err = newCA("Inkless Dev Seal Root (synthetic)", nb, na); err != nil {
 		return nil, err
 	}
-	sealKey, err := rsa.GenerateKey(rand.Reader, 3072)
+	sealKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err
 	}

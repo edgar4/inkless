@@ -1,0 +1,4 @@
+CREATE TABLE settings (
+    name VARCHAR(255) PRIMARY KEY,
+    value LONGBLOB NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

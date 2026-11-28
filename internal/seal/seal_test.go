@@ -4,16 +4,22 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/asn1"
+	"encoding/hex"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/digitorus/pdf"
 	"github.com/digitorus/pdfsign/verify"
+	"github.com/digitorus/pkcs7"
 
 	"github.com/edgar4/inkless/internal/devpki"
 	"github.com/edgar4/inkless/internal/fixture"
@@ -51,6 +57,7 @@ func TestSealSpike(t *testing.T) {
 	if err != nil || rdr.NumPage() != 2 {
 		t.Fatalf("want 2 pages, err=%v", err)
 	}
+	assertPAdESBT(t, final)
 	if _, err := exec.LookPath("qpdf"); err == nil {
 		path := filepath.Join(t.TempDir(), "check.pdf")
 		if err := os.WriteFile(path, final, 0o600); err != nil {
@@ -92,5 +99,45 @@ func TestSealSpike(t *testing.T) {
 			t.Fatalf("pdfsig: %v\n%s", err, out)
 		}
 		t.Logf("pdfsig:\n%s", out)
+	}
+}
+
+func assertPAdESBT(t *testing.T, final []byte) {
+	t.Helper()
+	if bytes.Contains(final, []byte("adbe.pkcs7.detached")) || bytes.Count(final, []byte("/SubFilter /ETSI.CAdES.detached")) != 1 {
+		t.Fatal("want exactly one /SubFilter /ETSI.CAdES.detached")
+	}
+	m := regexp.MustCompile(`/ByteRange ?\[(\d+) +(\d+) +(\d+) +(\d+) *\]`).FindSubmatch(final)
+	var br [4]int
+	for i := range br {
+		br[i], _ = strconv.Atoi(string(m[i+1]))
+	}
+	if br[0] != 0 || br[2]+br[3] != len(final) {
+		t.Fatalf("byte range %v does not cover the whole file", br)
+	}
+	hole := final[br[1]:br[2]]
+	der, err := hex.DecodeString(strings.TrimRight(string(hole[1:len(hole)-1]), "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p7, err := pkcs7.Parse(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	si := p7.Signers[0]
+	var got []string
+	for _, a := range si.AuthenticatedAttributes {
+		got = append(got, a.Type.String())
+	}
+	slices.Sort(got)
+	want := []string{"1.2.840.113549.1.9.16.2.47", "1.2.840.113549.1.9.3", "1.2.840.113549.1.9.4"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("signed attributes %v, want %v", got, want)
+	}
+	if len(si.UnauthenticatedAttributes) != 1 || !si.UnauthenticatedAttributes[0].Type.Equal(asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 2, 14}) {
+		t.Fatalf("want only signature-time-stamp unsigned attribute, got %v", si.UnauthenticatedAttributes)
+	}
+	if !bytes.Contains(final, []byte("/M (D:")) {
+		t.Fatal("signature dictionary lacks /M")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -31,33 +32,50 @@ const origin = "https://app.example.test"
 
 var env *testenv.Env
 
-func TestMain(m *testing.M) {
-	ctx := context.Background()
-	dbURL, drop, err := testenv.Database(ctx)
-	if errors.Is(err, testenv.ErrNoDatabase) {
-		fmt.Println("skipping:", err)
-		os.Exit(0)
+// TestAcceptance runs every scenario against each configured storage driver.
+func TestAcceptance(t *testing.T) {
+	for _, driver := range testenv.Drivers() {
+		t.Run(driver, func(t *testing.T) {
+			ctx := context.Background()
+			dbURL, drop, err := testenv.Database(ctx, driver)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer drop()
+			if env, err = testenv.Start(ctx, dbURL); err != nil {
+				t.Fatal(err)
+			}
+			defer env.Close()
+			for _, tc := range []struct {
+				name string
+				fn   func(*testing.T)
+			}{
+				{"ReplayedSessionLink", testReplayedSessionLink},
+				{"ReplayedCode", testReplayedCode},
+				{"CodeLockout", testCodeLockout},
+				{"SignAfterRevoke", testSignAfterRevoke},
+				{"SignAfterExpiry", testSignAfterExpiry},
+				{"ConcurrentSigningSameSigner", testConcurrentSigningSameSigner},
+				{"ConcurrentSigningParallelSigners", testConcurrentSigningParallelSigners},
+				{"SubmitRetryIsIdempotent", testSubmitRetryIsIdempotent},
+				{"SequentialTurn", testSequentialTurn},
+				{"Decline", testDecline},
+				{"ReturnURLMustBeAllowed", testReturnURLMustBeAllowed},
+				{"IdempotencyKeys", testIdempotencyKeys},
+				{"UploadRejects", testUploadRejects},
+				{"WebhookRetry", testWebhookRetry},
+			} {
+				t.Run(tc.name, tc.fn)
+			}
+		})
 	}
-	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
-	}
-	if env, err = testenv.Start(ctx, dbURL); err != nil {
-		drop()
-		fmt.Println(err)
-		os.Exit(1)
-	}
-	code := m.Run()
-	env.Close()
-	drop()
-	os.Exit(code)
 }
 
 var seq atomic.Int64
 
 func newApp(t *testing.T, webhook string) (*client.Client, *service.Credentials) {
 	t.Helper()
-	creds, err := env.Service.CreateApplication(context.Background(), service.NewApplication{
+	creds, err := env.Service.CreateApplication(context.Background(), service.ApplicationSettings{
 		Name: "Synthetic App " + t.Name(), WebhookURL: webhook, AllowedOrigins: []string{origin},
 	})
 	if err != nil {
@@ -170,7 +188,7 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-func TestReplayedSessionLink(t *testing.T) {
+func testReplayedSessionLink(t *testing.T) {
 	c, _ := newApp(t, "")
 	r := issued(t, c, "parallel", 1, time.Hour)
 	link := mustSession(t, c, r, "s1")
@@ -186,7 +204,7 @@ func TestReplayedSessionLink(t *testing.T) {
 	status(t, resp, err, http.StatusGone)
 }
 
-func TestReplayedCode(t *testing.T) {
+func testReplayedCode(t *testing.T) {
 	c, _ := newApp(t, "")
 	r := issued(t, c, "parallel", 1, time.Hour)
 	b1 := ready(t, c, r, "s1")
@@ -215,7 +233,7 @@ func TestReplayedCode(t *testing.T) {
 	status(t, resp, err, http.StatusConflict)
 }
 
-func TestCodeLockout(t *testing.T) {
+func testCodeLockout(t *testing.T) {
 	c, _ := newApp(t, "")
 	r := issued(t, c, "parallel", 1, time.Hour)
 	b := testenv.NewBrowser(env.URL)
@@ -242,7 +260,7 @@ func TestCodeLockout(t *testing.T) {
 	status(t, resp, err, http.StatusConflict)
 }
 
-func TestSignAfterRevoke(t *testing.T) {
+func testSignAfterRevoke(t *testing.T) {
 	c, _ := newApp(t, "")
 	r := issued(t, c, "parallel", 1, time.Hour)
 	b := ready(t, c, r, "s1")
@@ -258,7 +276,7 @@ func TestSignAfterRevoke(t *testing.T) {
 	apiStatus(t, err, http.StatusConflict, "")
 }
 
-func TestSignAfterExpiry(t *testing.T) {
+func testSignAfterExpiry(t *testing.T) {
 	c, _ := newApp(t, "")
 	r := issued(t, c, "parallel", 1, 3*time.Second)
 	b := ready(t, c, r, "s1")
@@ -271,7 +289,7 @@ func TestSignAfterExpiry(t *testing.T) {
 	}
 }
 
-func TestConcurrentSigningSameSigner(t *testing.T) {
+func testConcurrentSigningSameSigner(t *testing.T) {
 	c, _ := newApp(t, "")
 	r := issued(t, c, "parallel", 1, time.Hour)
 	browsers := []*testenv.Browser{ready(t, c, r, "s1"), ready(t, c, r, "s1")}
@@ -293,7 +311,7 @@ func TestConcurrentSigningSameSigner(t *testing.T) {
 	}
 }
 
-func TestConcurrentSigningParallelSigners(t *testing.T) {
+func testConcurrentSigningParallelSigners(t *testing.T) {
 	c, _ := newApp(t, "")
 	r := issued(t, c, "parallel", 3, time.Hour)
 	var browsers []*testenv.Browser
@@ -364,7 +382,7 @@ func verifyAPI(t *testing.T, apiKey string, pdf, pkg []byte) (int, verify.Report
 	return resp.StatusCode, rep
 }
 
-func TestSubmitRetryIsIdempotent(t *testing.T) {
+func testSubmitRetryIsIdempotent(t *testing.T) {
 	c, _ := newApp(t, "")
 	r := issued(t, c, "parallel", 2, time.Hour)
 	b := ready(t, c, r, "s1")
@@ -385,7 +403,7 @@ func TestSubmitRetryIsIdempotent(t *testing.T) {
 	status(t, resp, err, http.StatusForbidden)
 }
 
-func TestSequentialTurn(t *testing.T) {
+func testSequentialTurn(t *testing.T) {
 	c, _ := newApp(t, "")
 	r := issued(t, c, "sequential", 2, time.Hour)
 	_, err := session(c, r, "s2", origin+"/done")
@@ -399,7 +417,7 @@ func TestSequentialTurn(t *testing.T) {
 	}
 }
 
-func TestDecline(t *testing.T) {
+func testDecline(t *testing.T) {
 	c, _ := newApp(t, "")
 	r := issued(t, c, "parallel", 2, time.Hour)
 	b := ready(t, c, r, "s1")
@@ -416,7 +434,7 @@ func TestDecline(t *testing.T) {
 	apiStatus(t, err, http.StatusConflict, "")
 }
 
-func TestReturnURLMustBeAllowed(t *testing.T) {
+func testReturnURLMustBeAllowed(t *testing.T) {
 	c, _ := newApp(t, "")
 	r := issued(t, c, "parallel", 1, time.Hour)
 	for _, u := range []string{"https://evil.example.test/x", "javascript:alert(1)", origin + "/x#frag", "/relative"} {
@@ -442,7 +460,7 @@ func post(t *testing.T, key, apiKey, path, body string) (*http.Response, string)
 	return resp, string(b)
 }
 
-func TestIdempotencyKeys(t *testing.T) {
+func testIdempotencyKeys(t *testing.T) {
 	c, creds := newApp(t, "")
 	doc, err := c.UploadDocument(context.Background(), fixture.SyntheticPDF("Synthetic idempotency"), client.IdempotencyKey())
 	if err != nil {
@@ -497,7 +515,7 @@ func TestIdempotencyKeys(t *testing.T) {
 	}
 }
 
-func TestUploadRejects(t *testing.T) {
+func testUploadRejects(t *testing.T) {
 	_, creds := newApp(t, "")
 	signed, err := os.ReadFile("../../testdata/fixture/final.pdf")
 	if err != nil {
@@ -542,7 +560,7 @@ func TestUploadRejects(t *testing.T) {
 	}
 }
 
-func TestWebhookRetry(t *testing.T) {
+func testWebhookRetry(t *testing.T) {
 	var calls atomic.Int64
 	var mu sync.Mutex
 	var got []client.Event
@@ -570,7 +588,7 @@ func TestWebhookRetry(t *testing.T) {
 	mu.Unlock()
 	r := issued(t, c, "parallel", 1, time.Hour)
 	eventually(t, "first attempt", func() bool { return calls.Load() >= 1 })
-	if _, err := env.DB.Exec(context.Background(), `UPDATE webhook_deliveries SET next_attempt_at = now() WHERE request_id=$1`, r.ID); err != nil {
+	if _, err := env.Store.(interface{ DB() *sql.DB }).DB().Exec(`UPDATE webhook_deliveries SET next_attempt_at = 0 WHERE request_id = '` + r.ID + `'`); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "redelivery", func() bool { mu.Lock(); defer mu.Unlock(); return len(got) == 2 })

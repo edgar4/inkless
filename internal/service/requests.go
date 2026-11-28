@@ -11,11 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/edgar4/inkless/client"
 	"github.com/edgar4/inkless/evidence"
 	"github.com/edgar4/inkless/internal/pdf"
+	"github.com/edgar4/inkless/storage"
 )
 
 // CreateDocument stores an immutable PDF after checking its digest and limits.
@@ -42,10 +41,11 @@ func (s *Service) CreateDocument(ctx context.Context, app string, b []byte, expe
 		}
 		return nil, errf(status, code, "%v", err)
 	}
-	d := &client.Document{ID: newID("doc"), SHA256: sum, Size: int64(len(b)), Pages: pages}
-	_, err = s.db.Exec(ctx, `INSERT INTO documents (id, application_id, sha256, size, pages, content) VALUES ($1,$2,$3,$4,$5,$6)`,
-		d.ID, app, d.SHA256, d.Size, d.Pages, b)
-	return d, err
+	d := storage.Document{ID: newID("doc"), ApplicationID: app, SHA256: sum, Size: int64(len(b)), Pages: pages, CreatedAt: s.now()}
+	if err := s.tx(ctx, func(x storage.Tx) error { return x.InsertDocument(ctx, d, b) }); err != nil {
+		return nil, err
+	}
+	return &client.Document{ID: d.ID, SHA256: d.SHA256, Size: d.Size, Pages: d.Pages}, nil
 }
 
 // CreateRequest stores a draft signing request.
@@ -108,32 +108,26 @@ func (s *Service) CreateRequest(ctx context.Context, app string, in client.Creat
 		refs[sg.Ref], orders[sg.Order] = true, true
 	}
 
-	id := newID("req")
-	err := s.tx(ctx, func(tx pgx.Tx) error {
-		var ok bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM documents WHERE id=$1 AND application_id=$2)`, in.DocumentID, app).Scan(&ok); err != nil {
-			return err
-		}
-		if !ok {
+	r := &storage.Request{ID: newID("req"), ApplicationID: app, DocumentID: in.DocumentID, State: client.StateDraft, Routing: in.Routing,
+		Assurance: in.Assurance, ConsentVersion: in.ConsentVersion, Locale: in.Locale, ExpiresAt: in.ExpiresAt.UTC().Truncate(time.Microsecond),
+		ExternalRef: in.ExternalRef, Metadata: in.Metadata, CreatedAt: now, UpdatedAt: now}
+	for _, sg := range in.Signers {
+		r.Signers = append(r.Signers, storage.Signer{Ref: sg.Ref, Name: sg.Name, Email: sg.Email, Order: sg.Order, State: client.SignerWaiting})
+	}
+	err := s.tx(ctx, func(x storage.Tx) error {
+		d, err := x.Document(ctx, in.DocumentID)
+		if errors.Is(err, storage.ErrNotFound) || (err == nil && d.ApplicationID != app) {
 			return errf(422, "invalid_request", "document_id not found")
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO signing_requests (id, application_id, document_id, state, routing, assurance, consent_version, locale,
-			expires_at, external_ref, metadata, created_at, updated_at) VALUES ($1,$2,$3,'draft',$4,$5,$6,$7,$8,$9,$10,$11,$11)`,
-			id, app, in.DocumentID, in.Routing, in.Assurance, in.ConsentVersion, in.Locale, in.ExpiresAt, in.ExternalRef, in.Metadata, now); err != nil {
+		if err != nil {
 			return err
 		}
-		for _, sg := range in.Signers {
-			if _, err := tx.Exec(ctx, `INSERT INTO signers (request_id, ref, name, email, ord, state) VALUES ($1,$2,$3,$4,$5,'waiting')`,
-				id, sg.Ref, sg.Name, sg.Email, sg.Order); err != nil {
-				return err
-			}
-		}
-		return nil
+		return x.InsertRequest(ctx, r)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return s.GetRequest(ctx, app, id)
+	return s.GetRequest(ctx, app, r.ID)
 }
 
 // Issue freezes a draft and makes the first signers ready.
@@ -146,7 +140,11 @@ func (s *Service) Issue(ctx context.Context, app, id string) (*client.SigningReq
 			return errExpired
 		}
 		t.r.State, t.r.IssuedAt = client.StateIssued, &t.now
-		if err := t.event(client.EventRequestIssued, "", map[string]string{"document_sha256": t.r.Document.SHA256, "consent_version": t.r.ConsentVersion}); err != nil {
+		d, err := t.x.Document(t.ctx, t.r.DocumentID)
+		if err != nil {
+			return err
+		}
+		if err := t.event(client.EventRequestIssued, "", map[string]string{"document_sha256": d.SHA256, "consent_version": t.r.ConsentVersion}); err != nil {
 			return err
 		}
 		return t.readyNext()
@@ -176,7 +174,13 @@ func (s *Service) Revoke(ctx context.Context, app, id, reason string) (*client.S
 }
 
 func (s *Service) GetRequest(ctx context.Context, app, id string) (*client.SigningRequest, error) {
-	return loadView(ctx, s.db, app, id)
+	var v *client.SigningRequest
+	err := s.tx(ctx, func(x storage.Tx) error {
+		var err error
+		v, err = loadView(ctx, x, app, id)
+		return err
+	})
+	return v, err
 }
 
 const pageSize = 100
@@ -194,106 +198,115 @@ func (s *Service) ListRequests(ctx context.Context, app string, since time.Time,
 		}
 		afterT, afterID = pt, id
 	}
-	rows, err := s.db.Query(ctx, `SELECT id FROM signing_requests WHERE application_id=$1 AND (updated_at, id) > ($2, $3)
-		ORDER BY updated_at, id LIMIT $4`, app, afterT, afterID, pageSize+1)
-	if err != nil {
-		return nil, err
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, err
-	}
-	out := &client.SigningRequestList{Data: []client.SigningRequest{}}
-	for i, id := range ids {
-		if i == pageSize {
-			last := out.Data[pageSize-1]
-			out.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(last.UpdatedAt.Format(time.RFC3339Nano) + "|" + last.ID))
-			break
-		}
-		v, err := loadView(ctx, s.db, app, id)
+	var out *client.SigningRequestList
+	err := s.tx(ctx, func(x storage.Tx) error {
+		out = &client.SigningRequestList{Data: []client.SigningRequest{}}
+		ids, err := x.ListRequests(ctx, app, afterT, afterID, pageSize+1)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		out.Data = append(out.Data, *v)
-	}
-	return out, nil
+		for i, id := range ids {
+			if i == pageSize {
+				last := out.Data[pageSize-1]
+				out.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(last.UpdatedAt.Format(time.RFC3339Nano) + "|" + last.ID))
+				break
+			}
+			v, err := loadView(ctx, x, app, id)
+			if err != nil {
+				return err
+			}
+			out.Data = append(out.Data, *v)
+		}
+		return nil
+	})
+	return out, err
 }
 
 // Artifact returns final.pdf or evidence.zip of a completed request.
 func (s *Service) Artifact(ctx context.Context, app, id, name string) ([]byte, error) {
-	col := map[string]string{"final.pdf": "final_pdf", "evidence.zip": "evidence"}[name]
-	if col == "" {
+	if name != "final.pdf" && name != "evidence.zip" {
 		return nil, errNotFound
 	}
-	var state string
-	if err := s.db.QueryRow(ctx, `SELECT state FROM signing_requests WHERE id=$1 AND application_id=$2`, id, app).Scan(&state); err != nil {
-		return nil, err
-	}
-	if state != client.StateCompleted {
-		return nil, errf(409, "invalid_state", "artifacts exist only for completed requests")
-	}
 	var b []byte
-	err := s.db.QueryRow(ctx, `SELECT `+col+` FROM artifacts WHERE request_id=$1`, id).Scan(&b)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, errf(409, "artifacts_not_ready", "artifacts are being produced; retry shortly")
-	}
+	err := s.tx(ctx, func(x storage.Tx) error {
+		r, err := request(ctx, x, app, id)
+		if err != nil {
+			return err
+		}
+		if r.State != client.StateCompleted {
+			return errf(409, "invalid_state", "artifacts exist only for completed requests")
+		}
+		a, err := x.Artifacts(ctx, id)
+		if errors.Is(err, storage.ErrNotFound) {
+			return errf(409, "artifacts_not_ready", "artifacts are being produced; retry shortly")
+		}
+		if err != nil {
+			return err
+		}
+		b = a.FinalPDF
+		if name == "evidence.zip" {
+			b = a.Evidence
+		}
+		return nil
+	})
 	return b, err
 }
 
-type querier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+// request reads a request, scoped to app unless app is empty.
+func request(ctx context.Context, x storage.Tx, app, id string) (*storage.Request, error) {
+	r, err := x.Request(ctx, id)
+	if err == nil && app != "" && r.ApplicationID != app {
+		return nil, errNotFound
+	}
+	return r, err
 }
 
-// loadView reads a request snapshot. app may be empty for internal use.
-func loadView(ctx context.Context, q querier, app, id string) (*client.SigningRequest, error) {
-	var v client.SigningRequest
-	err := q.QueryRow(ctx, `SELECT r.id, r.state, r.sequence, r.external_ref, r.metadata, r.routing, r.assurance, r.consent_version,
-		r.locale, r.expires_at, r.revoke_reason, r.created_at, r.updated_at, r.issued_at, r.ended_at,
-		d.id, d.sha256, d.size, d.pages, EXISTS (SELECT 1 FROM artifacts a WHERE a.request_id = r.id)
-		FROM signing_requests r JOIN documents d ON d.id = r.document_id
-		WHERE r.id = $1 AND ($2 = '' OR r.application_id = $2)`, id, app).Scan(
-		&v.ID, &v.State, &v.Sequence, &v.ExternalRef, &v.Metadata, &v.Routing, &v.Assurance, &v.ConsentVersion,
-		&v.Locale, &v.ExpiresAt, &v.RevokeReason, &v.CreatedAt, &v.UpdatedAt, &v.IssuedAt, &v.EndedAt,
-		&v.Document.ID, &v.Document.SHA256, &v.Document.Size, &v.Document.Pages, &v.ArtifactsReady)
+func loadView(ctx context.Context, x storage.Tx, app, id string) (*client.SigningRequest, error) {
+	r, err := request(ctx, x, app, id)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, `SELECT ref, name, email, ord, state, signed_at, declined_at, decline_reason FROM signers WHERE request_id=$1 ORDER BY ord, ref`, id)
+	d, err := x.Document(ctx, r.DocumentID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var sg client.Signer
-		if err := rows.Scan(&sg.Ref, &sg.Name, &sg.Email, &sg.Order, &sg.State, &sg.SignedAt, &sg.DeclinedAt, &sg.DeclineReason); err != nil {
-			return nil, err
-		}
-		v.Signers = append(v.Signers, sg)
+	ready, err := x.HasArtifacts(ctx, id)
+	if err != nil {
+		return nil, err
 	}
-	return &v, rows.Err()
+	return view(r, d, ready), nil
 }
 
-// rtx is a transaction holding the request row lock. Changes are written
-// by event and finish.
+func view(r *storage.Request, d *storage.Document, artifacts bool) *client.SigningRequest {
+	v := &client.SigningRequest{ID: r.ID, State: r.State, Sequence: r.Sequence, ExternalRef: r.ExternalRef, Metadata: r.Metadata,
+		Routing: r.Routing, Assurance: r.Assurance, ConsentVersion: r.ConsentVersion, Locale: r.Locale, ExpiresAt: r.ExpiresAt,
+		Document: client.Document{ID: d.ID, SHA256: d.SHA256, Size: d.Size, Pages: d.Pages}, RevokeReason: r.RevokeReason,
+		ArtifactsReady: artifacts, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, IssuedAt: r.IssuedAt, EndedAt: r.EndedAt}
+	for _, sg := range r.Signers {
+		v.Signers = append(v.Signers, client.Signer{Ref: sg.Ref, Name: sg.Name, Email: sg.Email, Order: sg.Order, State: sg.State,
+			SignedAt: sg.SignedAt, DeclinedAt: sg.DeclinedAt, DeclineReason: sg.DeclineReason})
+	}
+	return v
+}
+
+// rtx changes one request inside a transaction. Events are hash-chained and
+// written by finish together with the request, whose stored version must
+// not have changed since it was read.
 type rtx struct {
-	pgx.Tx
-	ctx      context.Context
-	s        *Service
-	r        *client.SigningRequest
-	app      string
-	hook     string
-	lastHash string
-	now      time.Time
-	events   []evidence.Event
-	ids      []string
+	x      storage.Tx
+	ctx    context.Context
+	r      *storage.Request
+	app    *storage.Application
+	now    time.Time
+	events []evidence.Event
+	ids    []string
 }
 
-// withRequest locks the request row (scoped to app unless app is empty),
-// runs fn and writes the request, events and webhook deliveries.
+// withRequest runs fn on request id (scoped to app unless app is empty) and
+// writes the result, retrying from a fresh read on conflict.
 func (s *Service) withRequest(ctx context.Context, app, id string, fn func(*rtx) error) error {
-	return s.tx(ctx, func(tx pgx.Tx) error {
-		t, err := s.lock(ctx, tx, app, id)
+	return s.tx(ctx, func(x storage.Tx) error {
+		t, err := s.load(ctx, x, app, id)
 		if err != nil {
 			return err
 		}
@@ -304,24 +317,23 @@ func (s *Service) withRequest(ctx context.Context, app, id string, fn func(*rtx)
 	})
 }
 
-func (s *Service) lock(ctx context.Context, tx pgx.Tx, app, id string) (*rtx, error) {
-	t := &rtx{Tx: tx, ctx: ctx, s: s, now: s.now()}
-	err := tx.QueryRow(ctx, `SELECT r.application_id, r.last_hash, a.webhook_url FROM signing_requests r JOIN applications a ON a.id = r.application_id
-		WHERE r.id=$1 AND ($2 = '' OR r.application_id=$2) FOR UPDATE OF r`, id, app).Scan(&t.app, &t.lastHash, &t.hook)
+func (s *Service) load(ctx context.Context, x storage.Tx, app, id string) (*rtx, error) {
+	r, err := request(ctx, x, app, id)
 	if err != nil {
 		return nil, err
 	}
-	if t.r, err = loadView(ctx, tx, "", id); err != nil {
+	a, err := x.Application(ctx, r.ApplicationID)
+	if err != nil {
 		return nil, err
 	}
-	return t, nil
+	return &rtx{x: x, ctx: ctx, r: r, app: a, now: s.now()}, nil
 }
 
 func (t *rtx) open() bool {
 	return t.r.State == client.StateIssued || t.r.State == client.StatePartiallySigned
 }
 
-func (t *rtx) signer(ref string) *client.Signer {
+func (t *rtx) signer(ref string) *storage.Signer {
 	for i := range t.r.Signers {
 		if t.r.Signers[i].Ref == ref {
 			return &t.r.Signers[i]
@@ -347,7 +359,7 @@ func (t *rtx) event(typ, signer string, data any) error {
 // readyNext makes waiting signers ready: all of them for parallel routing,
 // the lowest order for sequential routing once no earlier signer is pending.
 func (t *rtx) readyNext() error {
-	waiting := []*client.Signer{}
+	waiting := []*storage.Signer{}
 	for i := range t.r.Signers {
 		sg := &t.r.Signers[i]
 		switch sg.State {
@@ -384,11 +396,15 @@ func (t *rtx) end(state, eventType string, data any) error {
 }
 
 func (t *rtx) finish() error {
+	if len(t.events) == 0 {
+		return nil
+	}
 	ctx, r := t.ctx, t.r
-	prev := t.lastHash
+	prev := r.LastHash
 	if prev == "" {
 		prev = evidence.GenesisPrevHash
 	}
+	stored := make([]storage.Event, len(t.events))
 	for i := range t.events {
 		e := &t.events[i]
 		e.Seq, e.PrevHash = r.Sequence+1, prev
@@ -402,46 +418,32 @@ func (t *rtx) finish() error {
 		if raw, err = json.Marshal(e); err != nil {
 			return err
 		}
-		if _, err := t.Exec(ctx, `INSERT INTO events (id, request_id, seq, type, at, raw) VALUES ($1,$2,$3,$4,$5,$6)`,
-			t.ids[i], r.ID, e.Seq, e.Type, e.At, raw); err != nil {
-			return err
-		}
+		stored[i] = storage.Event{ID: t.ids[i], RequestID: r.ID, Seq: e.Seq, Type: e.Type, At: e.At, Raw: raw}
 		r.Sequence, prev = e.Seq, e.Hash
 	}
-	if len(t.events) > 0 {
-		r.UpdatedAt = t.now
-	}
-	if _, err := t.Exec(ctx, `UPDATE signing_requests SET state=$2, sequence=$3, last_hash=$4, revoke_reason=$5, updated_at=$6, issued_at=$7, ended_at=$8 WHERE id=$1`,
-		r.ID, r.State, r.Sequence, prevOr(prev, t.lastHash), r.RevokeReason, r.UpdatedAt, r.IssuedAt, r.EndedAt); err != nil {
+	r.LastHash, r.UpdatedAt = prev, t.now
+	if err := t.x.UpdateRequest(ctx, r); err != nil {
 		return err
 	}
-	for _, sg := range r.Signers {
-		if _, err := t.Exec(ctx, `UPDATE signers SET state=$3, signed_at=$4, declined_at=$5, decline_reason=$6 WHERE request_id=$1 AND ref=$2`,
-			r.ID, sg.Ref, sg.State, sg.SignedAt, sg.DeclinedAt, sg.DeclineReason); err != nil {
-			return err
-		}
+	if err := t.x.InsertEvents(ctx, stored); err != nil {
+		return err
 	}
-	if t.hook == "" {
+	if t.app.WebhookURL == "" {
 		return nil
 	}
-	for i, e := range t.events {
-		snap := *r
-		snap.ArtifactsReady = e.Type == client.EventRequestCompleted
-		payload, err := json.Marshal(client.Event{ID: t.ids[i], Type: e.Type, CreatedAt: e.At, RequestID: r.ID, ExternalRef: r.ExternalRef, Sequence: e.Seq, Request: snap})
+	d, err := t.x.Document(ctx, r.DocumentID)
+	if err != nil {
+		return err
+	}
+	ds := make([]storage.Delivery, len(stored))
+	for i, e := range stored {
+		snap := view(r, d, e.Type == client.EventRequestCompleted)
+		payload, err := json.Marshal(client.Event{ID: e.ID, Type: e.Type, CreatedAt: e.At, RequestID: r.ID, ExternalRef: r.ExternalRef, Sequence: e.Seq, Request: *snap})
 		if err != nil {
 			return err
 		}
-		if _, err := t.Exec(ctx, `INSERT INTO webhook_deliveries (event_id, application_id, request_id, type, payload, next_attempt_at, created_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$6)`, t.ids[i], t.app, r.ID, e.Type, payload, t.now); err != nil {
-			return err
-		}
+		ds[i] = storage.Delivery{EventID: e.ID, ApplicationID: r.ApplicationID, RequestID: r.ID, Type: e.Type, Seq: e.Seq, Payload: payload,
+			NextAttemptAt: t.now, CreatedAt: t.now}
 	}
-	return nil
-}
-
-func prevOr(prev, last string) string {
-	if prev == evidence.GenesisPrevHash {
-		return last
-	}
-	return prev
+	return t.x.InsertDeliveries(ctx, ds)
 }

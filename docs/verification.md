@@ -17,7 +17,7 @@ Exit status: `1` if any check failed, `2` on usage errors, otherwise `0`, which 
 | `-seal-ca`: seal anchors | seal | seal is `indeterminate` |
 | `-tsa-ca`: TSA anchors | timestamp, seal | both are `indeterminate` |
 
-Get these values from Inkless's published key documentation through a channel other than the package itself.
+The operator exports them with `inkless keys trust -out DIR` (`root.txt`, `keys.json`, `seal-ca.pem`, `tsa-ca.pem`). Get them through a channel other than the package itself. Key rotation and compromise are covered in [key-management.md](key-management.md).
 
 ## Checks
 

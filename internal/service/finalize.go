@@ -7,90 +7,105 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/edgar4/inkless/client"
 	"github.com/edgar4/inkless/evidence"
 	"github.com/edgar4/inkless/internal/seal"
+	"github.com/edgar4/inkless/storage"
 )
 
 // Finalize produces final.pdf (summary page and seal in one incremental
 // update) and evidence.zip for a completed request. It is safe to call
-// repeatedly and concurrently.
+// repeatedly and concurrently: the first stored artifacts win.
 func (s *Service) Finalize(ctx context.Context, id string) error {
-	return s.tx(ctx, func(tx pgx.Tx) error {
-		var state, appName string
-		var original []byte
-		var done bool
-		err := tx.QueryRow(ctx, `SELECT r.state, a.name, d.content, EXISTS (SELECT 1 FROM artifacts x WHERE x.request_id = r.id)
-			FROM signing_requests r JOIN applications a ON a.id = r.application_id JOIN documents d ON d.id = r.document_id
-			WHERE r.id = $1 FOR UPDATE OF r SKIP LOCKED`, id).Scan(&state, &appName, &original, &done)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil || state != client.StateCompleted || done {
-			return err
-		}
-		v, err := loadView(ctx, tx, "", id)
+	if _, busy := s.finalizing.LoadOrStore(id, true); busy {
+		return nil
+	}
+	defer s.finalizing.Delete(id)
+	var v *client.SigningRequest
+	var appName string
+	var original []byte
+	var events []evidence.Event
+	err := s.tx(ctx, func(x storage.Tx) error {
+		v = nil
+		r, err := x.Request(ctx, id)
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT raw FROM events WHERE request_id=$1 ORDER BY seq`, id)
+		if done, err := x.HasArtifacts(ctx, id); err != nil || done || r.State != client.StateCompleted {
+			return err
+		}
+		a, err := x.Application(ctx, r.ApplicationID)
 		if err != nil {
 			return err
 		}
-		raws, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+		d, err := x.Document(ctx, r.DocumentID)
 		if err != nil {
 			return err
 		}
-		events := make([]evidence.Event, len(raws))
-		for i, raw := range raws {
-			if err := json.Unmarshal(raw, &events[i]); err != nil {
+		if original, err = x.DocumentContent(ctx, r.DocumentID); err != nil {
+			return err
+		}
+		stored, err := x.Events(ctx, id)
+		if err != nil {
+			return err
+		}
+		events = make([]evidence.Event, len(stored))
+		for i, e := range stored {
+			if err := json.Unmarshal(e.Raw, &events[i]); err != nil {
 				return err
 			}
 		}
-
-		keys, now := s.cfg.Keys, s.now()
-		s.log.Info("key use", "key", "seal", "subject", keys.SealChain[0].Subject.CommonName, "request_id", id)
-		final, err := seal.Seal(ctx, original, seal.Options{
-			Signer: keys.Seal, Chain: keys.SealChain, TSAURL: s.cfg.TSAURL, At: now,
-			Summary: summary(v, appName, events),
-		})
-		if err != nil {
-			return fmt.Errorf("seal: %w", err)
-		}
-
-		ev := &evidence.Evidence{
-			Format:      evidence.Format,
-			CreatedAt:   now,
-			Application: evidence.Application{Name: appName},
-			Request:     evidence.Request{ID: v.ID, ExternalRef: v.ExternalRef, Routing: v.Routing, Assurance: v.Assurance, ExpiresAt: v.ExpiresAt},
-			Document: evidence.Document{
-				SHA256: v.Document.SHA256, Size: v.Document.Size, Pages: v.Document.Pages,
-				OriginalRevisionLength: int64(len(original)),
-				FinalSHA256:            evidence.SHA256Hex(final), FinalSize: int64(len(final)),
-			},
-			Consent: evidence.Consent{Version: v.ConsentVersion, Text: ConsentText(v.ConsentVersion, v.Locale)},
-			Events:  events,
-		}
-		for _, sg := range v.Signers {
-			ev.Signers = append(ev.Signers, evidence.Signer{Ref: sg.Ref, Name: sg.Name, Email: sg.Email, Order: sg.Order})
-		}
-		evJSON, err := evidence.Canonical(ev)
-		if err != nil {
-			return err
-		}
-		s.log.Info("key use", "key", "evidence", "kid", keys.EvidenceKID, "request_id", id)
-		zip, err := evidence.Assemble(ctx, id, evJSON, evidence.Input{
-			Original: original, Final: final, SealChain: keys.SealChain, KeyList: keys.KeyList,
-			Signer: keys.Evidence, KeyID: keys.EvidenceKID, Timestamper: s.tsa,
-		})
-		if err != nil {
-			return fmt.Errorf("evidence: %w", err)
-		}
-		_, err = tx.Exec(ctx, `INSERT INTO artifacts (request_id, final_pdf, evidence) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, id, final, zip)
-		return err
+		appName, v = a.Name, view(r, d, false)
+		return nil
 	})
+	if err != nil || v == nil {
+		return err
+	}
+
+	keys, now := s.cfg.Keys, s.now()
+	s.log.Info("key use", "key", "seal", "subject", keys.SealChain[0].Subject.CommonName, "request_id", id)
+	final, err := seal.Seal(ctx, original, seal.Options{
+		Signer: keys.Seal, Chain: keys.SealChain, TSAURL: s.cfg.TSAURL, At: now,
+		Summary: summary(v, appName, events),
+	})
+	if err != nil {
+		return fmt.Errorf("seal: %w", err)
+	}
+	ev := &evidence.Evidence{
+		Format:      evidence.Format,
+		CreatedAt:   now,
+		Application: evidence.Application{Name: appName},
+		Request:     evidence.Request{ID: v.ID, ExternalRef: v.ExternalRef, Routing: v.Routing, Assurance: v.Assurance, ExpiresAt: v.ExpiresAt},
+		Document: evidence.Document{
+			SHA256: v.Document.SHA256, Size: v.Document.Size, Pages: v.Document.Pages,
+			OriginalRevisionLength: int64(len(original)),
+			FinalSHA256:            evidence.SHA256Hex(final), FinalSize: int64(len(final)),
+		},
+		Consent: evidence.Consent{Version: v.ConsentVersion, Text: ConsentText(v.ConsentVersion, v.Locale)},
+		Events:  events,
+	}
+	for _, sg := range v.Signers {
+		ev.Signers = append(ev.Signers, evidence.Signer{Ref: sg.Ref, Name: sg.Name, Email: sg.Email, Order: sg.Order})
+	}
+	evJSON, err := evidence.Canonical(ev)
+	if err != nil {
+		return err
+	}
+	s.log.Info("key use", "key", "evidence", "kid", keys.EvidenceKID, "request_id", id)
+	zip, err := evidence.Assemble(ctx, id, evJSON, evidence.Input{
+		Original: original, Final: final, SealChain: keys.SealChain, KeyList: keys.KeyList,
+		Signer: keys.Evidence, KeyID: keys.EvidenceKID, Timestamper: s.tsa,
+	})
+	if err != nil {
+		return fmt.Errorf("evidence: %w", err)
+	}
+	err = s.tx(ctx, func(x storage.Tx) error {
+		return x.InsertArtifacts(ctx, storage.Artifacts{RequestID: id, FinalPDF: final, Evidence: zip, CreatedAt: now})
+	})
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 func summary(v *client.SigningRequest, appName string, events []evidence.Event) []string {

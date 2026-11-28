@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,14 +16,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/edgar4/inkless/client"
 	"github.com/edgar4/inkless/internal/devpki"
+	"github.com/edgar4/inkless/internal/fixture"
 	"github.com/edgar4/inkless/internal/mail"
 	"github.com/edgar4/inkless/internal/server"
 	"github.com/edgar4/inkless/internal/service"
 	"github.com/edgar4/inkless/internal/signer"
-	"github.com/edgar4/inkless/internal/store"
+	"github.com/edgar4/inkless/storage"
 	"github.com/edgar4/inkless/verify"
 )
 
@@ -31,23 +32,16 @@ type Env struct {
 	Service *service.Service
 	Mailer  *Mailer
 	Keys    *signer.Keys
-	DB      *pgxpool.Pool
+	Store   storage.Store
 
 	srv, tsa *httptest.Server
 	cancel   func()
 	done     chan struct{}
 }
 
-// Start runs Inkless against dbURL. Background jobs run every 50ms.
+// Start runs Inkless against dbURL with fresh development keys. Background
+// jobs run every 50ms.
 func Start(ctx context.Context, dbURL string) (*Env, error) {
-	pool, err := store.Open(ctx, dbURL)
-	if err != nil {
-		return nil, err
-	}
-	if err := store.Migrate(ctx, pool); err != nil {
-		pool.Close()
-		return nil, err
-	}
 	pki, err := devpki.New(time.Now())
 	if err != nil {
 		return nil, err
@@ -56,11 +50,21 @@ func Start(ctx context.Context, dbURL string) (*Env, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Env{Mailer: &Mailer{}, Keys: keys, DB: pool, done: make(chan struct{})}
-	e.tsa = httptest.NewServer(devpki.TSAHandler(pki.TSA, time.Now))
+	return StartWith(ctx, dbURL, keys, pki.TSA)
+}
+
+// StartWith runs Inkless against dbURL with keys and a local TSA issuing
+// tokens with tsa.
+func StartWith(ctx context.Context, dbURL string, keys *signer.Keys, tsa devpki.Cert) (*Env, error) {
+	st, err := storage.Open(ctx, dbURL)
+	if err != nil {
+		return nil, err
+	}
+	e := &Env{Mailer: &Mailer{}, Keys: keys, Store: st, done: make(chan struct{})}
+	e.tsa = httptest.NewServer(devpki.TSAHandler(tsa, time.Now))
 	e.srv = httptest.NewUnstartedServer(nil)
 	e.URL = "http://" + e.srv.Listener.Addr().String()
-	e.Service = service.New(pool, service.Config{
+	e.Service = service.New(st, service.Config{
 		BaseURL: e.URL, Secret: []byte(randHex()), Keys: keys, TSAURL: e.tsa.URL, Mailer: e.Mailer,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
@@ -72,12 +76,55 @@ func Start(ctx context.Context, dbURL string) (*Env, error) {
 	return e, nil
 }
 
+// Complete runs one single-signer request to completion and returns its
+// sealed PDF and evidence package.
+func (e *Env) Complete(ctx context.Context) (final, pkg []byte, err error) {
+	creds, err := e.Service.CreateApplication(ctx, service.ApplicationSettings{Name: "Synthetic App", AllowedOrigins: []string{"https://app.example.test"}})
+	if err != nil {
+		return nil, nil, err
+	}
+	c := &client.Client{BaseURL: e.URL, APIKey: creds.APIKey}
+	doc, err := c.UploadDocument(ctx, fixture.SyntheticPDF("Synthetic agreement", randHex()), client.IdempotencyKey())
+	if err != nil {
+		return nil, nil, err
+	}
+	addr := "signer-" + randHex() + "@example.test"
+	r, err := c.CreateSigningRequest(ctx, client.CreateSigningRequest{DocumentID: doc.ID, Routing: "parallel", ExpiresAt: time.Now().Add(time.Hour),
+		Signers: []client.SignerInput{{Ref: "s1", Name: "Synthetic Signer", Email: addr, Order: 1}}}, client.IdempotencyKey())
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err = c.Issue(ctx, r.ID, client.IdempotencyKey()); err != nil {
+		return nil, nil, err
+	}
+	sess, err := c.CreateSession(ctx, r.ID, "s1", client.CreateSession{
+		Assertion: client.Assertion{Subject: "user-1", Email: addr, Method: "password", AuthenticatedAt: time.Now()}, ReturnURL: "https://app.example.test/done",
+	}, client.IdempotencyKey())
+	if err != nil {
+		return nil, nil, err
+	}
+	b := NewBrowser(e.URL)
+	if resp, err := b.Ready(sess.URL, e.Mailer, addr); err != nil || resp.Status != 200 {
+		return nil, nil, fmt.Errorf("review page: %v %v", resp, err)
+	}
+	if _, err := b.Sign(); err != nil {
+		return nil, nil, err
+	}
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if pkg, err = c.Artifact(ctx, r.ID, "evidence.zip"); err == nil {
+			final, err = c.Artifact(ctx, r.ID, "final.pdf")
+			return final, pkg, err
+		}
+	}
+	return nil, nil, fmt.Errorf("request %s did not complete: %v", r.ID, err)
+}
+
 func (e *Env) Close() {
 	e.cancel()
 	<-e.done
 	e.srv.Close()
 	e.tsa.Close()
-	e.DB.Close()
+	e.Store.Close()
 }
 
 // VerifyOptions returns the trust configuration matching the env's keys.

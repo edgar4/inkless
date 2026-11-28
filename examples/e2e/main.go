@@ -1,8 +1,6 @@
 // Command e2e runs a complete signing flow against an in-process Inkless:
 // two synthetic signers sign in sequence through the hosted pages, webhooks
 // are received and verified, and the artifacts pass verification.
-//
-// It needs INKLESS_TEST_DATABASE_URL or local Postgres binaries.
 package main
 
 import (
@@ -27,7 +25,7 @@ import (
 const returnURL = "https://app.example.test/after-signing"
 
 func main() {
-	if err := run(context.Background(), log.Printf); err != nil {
+	if err := run(context.Background(), "sqlite", log.Printf); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -59,10 +57,10 @@ func (rc *receiver) snapshot() ([]client.Event, []error) {
 	return append([]client.Event(nil), rc.events...), append([]error(nil), rc.errs...)
 }
 
-func run(ctx context.Context, logf func(string, ...any)) error {
+func run(ctx context.Context, driver string, logf func(string, ...any)) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	dbURL, dropDB, err := testenv.Database(ctx)
+	dbURL, dropDB, err := testenv.Database(ctx, driver)
 	if err != nil {
 		return err
 	}
@@ -76,7 +74,7 @@ func run(ctx context.Context, logf func(string, ...any)) error {
 	rc := &receiver{}
 	hooks := httptest.NewServer(rc)
 	defer hooks.Close()
-	creds, err := env.Service.CreateApplication(ctx, service.NewApplication{
+	creds, err := env.Service.CreateApplication(ctx, service.ApplicationSettings{
 		Name: "Example Lettings (synthetic)", BrandColor: "#2d6a4f",
 		WebhookURL: hooks.URL, AllowedOrigins: []string{"https://app.example.test"},
 	})

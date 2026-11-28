@@ -80,7 +80,7 @@ func (a *api) route(mux *http.ServeMux, pattern string, limit int64, store bool,
 		}
 		if post && store {
 			h := sha256.New()
-			h.Write([]byte(r.Method + " " + r.URL.Path + "\n" + r.Header.Get("X-Expected-Sha256") + "\n"))
+			h.Write([]byte(r.Method + " " + r.URL.Path + "\n" + r.Header.Get("Content-Type") + "\n" + r.Header.Get("X-Expected-Sha256") + "\n"))
 			h.Write(body)
 			stored, err := a.s.IdempotencyBegin(ctx, app, idem, h.Sum(nil))
 			if err != nil {

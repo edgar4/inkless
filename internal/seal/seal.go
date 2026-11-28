@@ -1,6 +1,6 @@
 // Package seal applies the Inkless platform seal to a PDF as one incremental
 // update: an optional signing summary page and a certification signature
-// with an RFC 3161 signature timestamp.
+// with an RFC 3161 signature timestamp (PAdES baseline B-T).
 package seal
 
 import (
@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"errors"
 	"math/big"
 	"sync"
@@ -74,21 +75,27 @@ func apply(ctx context.Context, original []byte, o Options) ([]byte, error) {
 				Date:   o.At,
 			},
 		},
-		Signer:            o.Signer,
+		Signer:            placeholderSigner{o.Signer},
 		DigestAlgorithm:   crypto.SHA256,
 		Certificate:       o.Chain[0],
 		CertificateChains: [][]*x509.Certificate{o.Chain},
-		TSA:               sign.TSA{URL: o.TSAURL},
 		Context:           ctx,
 	}
-	if len(o.Summary) > 0 {
-		data.PreSignCallback = summaryPage(o.Summary)
+	summary := summaryPage(o.Summary)
+	data.PreSignCallback = func(c *sign.SignContext) error {
+		if o.TSAURL != "" {
+			c.SignatureMaxLength += uint32(hex.EncodedLen(tsaTokenBudget))
+		}
+		if len(o.Summary) == 0 {
+			return nil
+		}
+		return summary(c)
 	}
 	var out bytes.Buffer
 	if err := sign.SignWithData(bytes.NewReader(original), &out, rdr, int64(len(original)), data); err != nil {
 		return nil, err
 	}
-	return out.Bytes(), nil
+	return cades(ctx, out.Bytes(), o)
 }
 
 var (

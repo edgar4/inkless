@@ -5,47 +5,45 @@ info:
   description: |
     Document signing with independently verifiable evidence.
 
-    Every request carries `Authorization: Bearer <api key>`. Every POST
-    carries `Idempotency-Key` (1–255 characters, unique per application for
-    24 hours). A retried POST with the same key and the same method, path,
-    `X-Expected-SHA256` and body returns the stored response with
-    `Idempotent-Replayed: true`; the same key with a different request is
-    `422 idempotency_key_reused`; a retry while the first is still running is
-    `409 idempotency_in_progress`. Responses with status 5xx are not stored.
-    `POST /v1/verify` stores nothing, its key included.
+    **Authentication.** Every `/v1` request carries `Authorization: Bearer <api key>`. A missing or unknown key is `401 unauthorized`. Resources belong to the application that owns the key; another application's resource is `404 not_found`.
 
-    Errors have the body `{"error": {"code": "...", "message": "..."}}`. Codes
-    are stable; messages are for people and may change.
+    **Idempotency.** Every POST carries `Idempotency-Key` (1-255 characters, unique per application for 24 hours). A missing or over-long key is `400 idempotency_key_required`. A retry with the same key and the same method, path, `Content-Type`, `X-Expected-SHA256` and body returns the stored status and body with the header `Idempotent-Replayed: true`. This includes stored 4xx responses. The same key with a different request is `422 idempotency_key_reused`. A retry while the first request is still running is `409 idempotency_in_progress`. Responses with status 5xx are not stored and release the key. `POST /v1/verify` requires the header but stores nothing.
 
-    Webhooks follow Standard Webhooks: headers `webhook-id`,
-    `webhook-timestamp` and `webhook-signature` (`v1,<base64 HMAC-SHA256 of
-    "id.timestamp.body">`, one entry per active secret). The body is an
-    `Event`. Delivery is at least once, in `sequence` order per request, with
-    exponential backoff for 72 hours, after which the delivery is marked failed
-    and listed by `GET /v1/webhook-deliveries?state=failed`.
-    `request.completed` is delivered only once the artifacts are downloadable.
-    Receivers dedupe by `id`, accept 5 minutes of clock skew, ignore a
-    `sequence` at or below the last one seen and reconcile with
-    `GET /v1/signing-requests/{id}` on gaps.
+    **Errors.** The body is `{"error": {"code": "...", "message": "..."}}`. Codes are stable; messages are for people and may change. Any endpoint can also return `500 internal`, and a mutating endpoint `409 conflict` when concurrent changes keep winning (retry).
+
+    **Body limits.** JSON bodies are limited to 64 KiB, `POST /v1/verify` to 128 MiB and `POST /v1/documents` to the PDF size limit. A larger body is `413 body_too_large`.
+
+    **Caching.** API responses carry `Cache-Control: no-store`.
+
+    **Webhooks.** See the `inkless-event` webhook below.
 servers:
   - url: http://localhost:8080
 security:
   - apiKey: []
+tags:
+  - name: Documents
+  - name: Signing requests
+  - name: Sessions
+  - name: Artifacts
+  - name: Webhooks
+  - name: Verification
+  - name: Keys
 paths:
   /v1/documents:
     post:
+      tags: [Documents]
       operationId: uploadDocument
       summary: Store a PDF to be signed
       description: |
-        Rejects bytes whose SHA-256 differs from `X-Expected-SHA256`, and PDFs
-        that are encrypted, malformed, already signed, structurally
-        unsealable, larger than 20 MiB or longer than 200 pages.
+        The body is the raw PDF. `Content-Type` must be `application/pdf`. The bytes are rejected when their SHA-256 differs from `X-Expected-SHA256`, or when the PDF is encrypted, malformed, already signed, structurally unsealable, larger than 20 MiB or longer than 200 pages.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
         - name: X-Expected-SHA256
           in: header
           required: true
-          schema: { type: string, pattern: "^[0-9a-f]{64}$" }
+          description: SHA-256 of the body as 64 hexadecimal characters (case-insensitive, surrounding whitespace ignored).
+          schema: { type: string, pattern: "^[0-9a-fA-F]{64}$" }
+          example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
       requestBody:
         required: true
         content:
@@ -54,23 +52,44 @@ paths:
       responses:
         "201":
           description: Stored
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/IdempotentReplayed" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Document" }
-        "413": { $ref: "#/components/responses/Error" }
-        "415": { $ref: "#/components/responses/Error" }
-        "422":
-          description: |
-            `document_digest_mismatch`, `pdf_malformed`, `pdf_encrypted`,
-            `pdf_signed`, `pdf_too_many_pages`, `pdf_unsupported`
+        "400":
+          description: "`idempotency_key_required`, or `invalid_request` when `X-Expected-SHA256` is missing or not 64 hexadecimal characters"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorBody" }
-        default: { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "413":
+          description: "`body_too_large` (body above the size limit) or `pdf_too_large` (PDF above 20 MiB)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
+        "415":
+          description: "`unsupported_media_type`: `Content-Type` is not `application/pdf`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
+        "422":
+          description: |
+            `idempotency_key_reused`, `document_digest_mismatch`, `pdf_malformed`, `pdf_encrypted`, `pdf_signed`, `pdf_too_many_pages`, `pdf_unsupported`
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
+        "409":
+          description: "`idempotency_in_progress`, `conflict`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
   /v1/signing-requests:
     post:
+      tags: [Signing requests]
       operationId: createSigningRequest
       summary: Create a draft signing request
+      description: Unknown JSON fields are ignored. The request stays a draft until issued.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
@@ -81,20 +100,38 @@ paths:
       responses:
         "201":
           description: Draft created
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/IdempotentReplayed" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SigningRequest" }
-        default: { $ref: "#/components/responses/Error" }
+        "400":
+          description: "`idempotency_key_required`, or `invalid_request` when the body is not valid JSON"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/IdempotencyConflict" }
+        "413": { $ref: "#/components/responses/BodyTooLarge" }
+        "422":
+          description: "`idempotency_key_reused`, or `invalid_request` when a field violates its constraints or `document_id` is not a document of this application"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
     get:
+      tags: [Signing requests]
       operationId: listSigningRequests
       summary: List requests changed since a time, for reconciliation
-      description: Ordered by `updated_at`, then `id`. Pages hold up to 100 requests.
+      description: |
+        Ordered by `updated_at` ascending, then `id`. A page holds up to 100 requests. While `next_cursor` is present, pass it as `cursor` to get the next page. Without `updated_since`, all requests are listed.
       parameters:
         - name: updated_since
           in: query
+          description: Only requests with `updated_at` at or after this time.
           schema: { type: string, format: date-time }
         - name: cursor
           in: query
+          description: The `next_cursor` of the previous page; opaque.
           schema: { type: string }
       responses:
         "200":
@@ -102,11 +139,17 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SigningRequestList" }
-        default: { $ref: "#/components/responses/Error" }
+        "400":
+          description: "`invalid_request`: `updated_since` is not RFC 3339, or `cursor` is invalid"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
   /v1/signing-requests/{id}:
     parameters:
       - $ref: "#/components/parameters/RequestID"
     get:
+      tags: [Signing requests]
       operationId: getSigningRequest
       summary: Full state with sequence
       responses:
@@ -115,27 +158,41 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SigningRequest" }
-        default: { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /v1/signing-requests/{id}/issue:
     parameters:
       - $ref: "#/components/parameters/RequestID"
     post:
+      tags: [Signing requests]
       operationId: issueSigningRequest
       summary: Freeze the request; first signers become ready
+      description: The body is ignored. Only a draft can be issued.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
       responses:
         "200":
           description: Issued
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/IdempotentReplayed" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SigningRequest" }
-        "409": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
+        "400": { $ref: "#/components/responses/IdempotencyKeyRequired" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "`invalid_state` (not a draft), `request_expired` (`expires_at` passed), `idempotency_in_progress`, `conflict`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
+        "413": { $ref: "#/components/responses/BodyTooLarge" }
+        "422": { $ref: "#/components/responses/IdempotencyReused" }
   /v1/signing-requests/{id}/revoke:
     parameters:
       - $ref: "#/components/parameters/RequestID"
     post:
+      tags: [Signing requests]
       operationId: revokeSigningRequest
       summary: End an issued or partially signed request
       parameters:
@@ -152,11 +209,29 @@ paths:
       responses:
         "200":
           description: Revoked
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/IdempotentReplayed" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SigningRequest" }
-        "409": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
+        "400":
+          description: "`idempotency_key_required`, or `invalid_request` when the body is not valid JSON"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "`invalid_state` (not issued or partially signed), `idempotency_in_progress`, `conflict`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
+        "413": { $ref: "#/components/responses/BodyTooLarge" }
+        "422":
+          description: "`idempotency_key_reused`, or `invalid_request` when `reason` is not 1-1000 characters"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
   /v1/signing-requests/{id}/signers/{signer}/sessions:
     parameters:
       - $ref: "#/components/parameters/RequestID"
@@ -166,19 +241,13 @@ paths:
         description: The signer's `ref`.
         schema: { type: string }
     post:
+      tags: [Sessions]
       operationId: createSession
       summary: One-use signing link for an authenticated signer
       description: |
-        Refused unless the signer is `ready` or `viewed`, the assertion email
-        equals the signer's email (case-insensitive) and the `return_url`
-        origin is allowed for the application. The link is valid for 10
-        minutes and can be opened once; opening it starts a 30-minute
-        ceremony bound to that browser. The signer must still pass an email
-        code sent by Inkless.
+        Refused unless the signer is `ready` or `viewed`, the assertion email equals the signer's email (case-insensitive) and the `return_url` origin (`scheme://host[:port]`) is allowed for the application. The link is valid for 10 minutes and can be opened once; opening it starts a 30-minute ceremony bound to that browser. The signer must still pass an email code sent by Inkless.
 
-        After signing or declining, the browser is redirected to `return_url`
-        with the query parameters `request_id` and `outcome`
-        (`signed` | `declined`) added.
+        After signing or declining, the browser is redirected to `return_url` with the query parameters `request_id` and `outcome` (`signed` | `declined`) added.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
@@ -190,24 +259,40 @@ paths:
               required: [assertion, return_url]
               properties:
                 assertion: { $ref: "#/components/schemas/Assertion" }
-                return_url: { type: string, format: uri }
+                return_url:
+                  type: string
+                  format: uri
+                  description: Absolute http(s) URL without fragment or credentials.
       responses:
         "201":
           description: Link created
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/IdempotentReplayed" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Session" }
+        "400":
+          description: "`idempotency_key_required`, or `invalid_request` when the body is not valid JSON"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: "`not_found`: unknown request or signer"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
         "409":
-          description: "`request_not_open`, `request_expired`, `signer_not_ready`"
+          description: "`request_not_open`, `request_expired`, `signer_not_ready`, `idempotency_in_progress`, `conflict`"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorBody" }
+        "413": { $ref: "#/components/responses/BodyTooLarge" }
         "422":
-          description: "`invalid_request`, `assertion_email_mismatch`, `return_url_not_allowed`"
+          description: "`idempotency_key_reused`, `invalid_request` (incomplete assertion, or `authenticated_at` more than 5 minutes in the future), `assertion_email_mismatch`, `return_url_not_allowed`"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorBody" }
-        default: { $ref: "#/components/responses/Error" }
   /v1/signing-requests/{id}/artifacts/{name}:
     parameters:
       - $ref: "#/components/parameters/RequestID"
@@ -216,8 +301,10 @@ paths:
         required: true
         schema: { type: string, enum: [final.pdf, evidence.zip] }
     get:
+      tags: [Artifacts]
       operationId: getArtifact
       summary: Final PDF or evidence package of a completed request
+      description: "`final.pdf` is returned as `application/pdf`, `evidence.zip` as `application/zip`."
       responses:
         "200":
           description: Artifact bytes
@@ -226,16 +313,23 @@ paths:
               schema: { type: string, format: binary }
             application/zip:
               schema: { type: string, format: binary }
-        "409":
-          description: "`invalid_state` (not completed) or `artifacts_not_ready` (retry shortly)"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: "`not_found`: unknown request or artifact name"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorBody" }
-        default: { $ref: "#/components/responses/Error" }
+        "409":
+          description: "`invalid_state` (request not completed) or `artifacts_not_ready` (retry shortly; `artifacts_ready` is false)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
   /v1/webhook-deliveries:
     get:
+      tags: [Webhooks]
       operationId: listFailedWebhookDeliveries
       summary: Deliveries that gave up after 72 hours
+      description: Up to 100 deliveries, most recently failed first. There is no pagination.
       parameters:
         - name: state
           in: query
@@ -243,7 +337,7 @@ paths:
           schema: { type: string, enum: [failed] }
       responses:
         "200":
-          description: Failed deliveries, newest first
+          description: Failed deliveries
           content:
             application/json:
               schema:
@@ -253,15 +347,19 @@ paths:
                   data:
                     type: array
                     items: { $ref: "#/components/schemas/WebhookDelivery" }
-        default: { $ref: "#/components/responses/Error" }
+        "400":
+          description: "`invalid_request`: `state=failed` is missing"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
   /v1/verify:
     post:
+      tags: [Verification]
       operationId: verify
       summary: Verify a PDF, optionally with its evidence package
       description: |
-        Same report as `inkless verify`, using this deployment's trust
-        anchors. The files are transmitted to the service; they are not
-        stored. Verify offline with the CLI to avoid sending them.
+        Same report as `inkless verify`, using this deployment's trust anchors. The files are transmitted to the service and are not stored. Verify offline with the CLI to avoid sending them. Other multipart parts are ignored. With `evidence`, the report is of the package (`input: package`) and `pdf` must equal the package's `final.pdf`; without it, of the PDF alone (`input: pdf`). A failed check is reported in a 200 response, not as an error.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
@@ -273,49 +371,136 @@ paths:
               required: [pdf]
               properties:
                 pdf: { type: string, format: binary }
-                evidence: { type: string, format: binary }
+                evidence: { type: string, format: binary, description: The evidence.zip of the PDF. }
       responses:
         "200":
           description: Report
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Report" }
-        "422":
-          description: "`pdf_evidence_mismatch`: the pdf is not the package's final.pdf"
+        "400":
+          description: "`idempotency_key_required`, or `invalid_request` (body is not multipart/form-data, is malformed, or has no `pdf` part)"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorBody" }
-        default: { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "413": { $ref: "#/components/responses/BodyTooLarge" }
+        "422":
+          description: "`pdf_evidence_mismatch`: the pdf is not the package's `final.pdf`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorBody" }
   /.well-known/inkless/keys.json:
     get:
+      tags: [Keys]
       operationId: getKeyList
       summary: Signed key list (flattened JWS JSON)
+      description: "Public, no authentication. Cached for 5 minutes (`Cache-Control: public, max-age=300`)."
       security: []
       responses:
         "200":
           description: Key list
           content:
             application/json:
-              schema: { type: object }
+              schema: { type: object, description: Flattened JWS JSON serialization signed by the deployment's root key. }
+  /healthz:
+    get:
+      operationId: health
+      summary: Liveness check
+      security: []
+      responses:
+        "200":
+          description: Service is up
+          content:
+            text/plain:
+              schema: { type: string, const: "ok\n" }
+webhooks:
+  inkless-event:
+    post:
+      tags: [Webhooks]
+      operationId: receiveEvent
+      summary: Signing request event
+      description: |
+        Sent to the application's webhook URL for each event of its requests, as JSON with `Content-Type: application/json` and `User-Agent: Inkless-Webhooks/1`. Redirects are not followed.
+
+        **Verifying.** Headers follow Standard Webhooks. `webhook-id` equals the event `id`; `webhook-timestamp` is Unix seconds. The secret is `whsec_<base64>`; the HMAC key is the base64-decoded part after `whsec_`. `webhook-signature` holds space-separated entries `v1,<base64>`, one per active secret (several while a secret is being rotated), each the base64 of HMAC-SHA256 over the string `<webhook-id>.<webhook-timestamp>.<raw body>`. Accept the event when any entry matches any of your secrets, compared in constant time, and `webhook-timestamp` is within 5 minutes of your clock. Verify the raw body bytes before parsing.
+
+        **Delivery.** At least once. A response with status 200-299 within 15 seconds is success; anything else is retried with exponential backoff (10 seconds doubling, capped at 6 hours) until 72 hours after the event, then marked failed and listed by `GET /v1/webhook-deliveries?state=failed`. Events of one request are delivered in `sequence` order: a later event waits until the earlier one is delivered or failed. `request.completed` is sent only once `final.pdf` and `evidence.zip` can be downloaded.
+
+        **Receiving.** Dedupe by `id`. Ignore an event whose `sequence` is not above the last one seen for the request. On a gap, reconcile with `GET /v1/signing-requests/{id}`.
+      security: []
+      parameters:
+        - name: webhook-id
+          in: header
+          required: true
+          schema: { type: string }
+        - name: webhook-timestamp
+          in: header
+          required: true
+          schema: { type: string, pattern: "^[0-9]+$" }
+        - name: webhook-signature
+          in: header
+          required: true
+          schema: { type: string, pattern: "^v1,[A-Za-z0-9+/=]+( v1,[A-Za-z0-9+/=]+)*$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Event" }
+      responses:
+        "200":
+          description: Received. Any 2xx status counts as delivered.
 components:
   securitySchemes:
     apiKey:
       type: http
       scheme: bearer
+      description: The application's API key.
+  headers:
+    IdempotentReplayed:
+      description: "`true` when the response is the stored response of an earlier request with the same `Idempotency-Key`."
+      schema: { type: string, enum: ["true"] }
   parameters:
     IdempotencyKey:
       name: Idempotency-Key
       in: header
       required: true
       schema: { type: string, minLength: 1, maxLength: 255 }
+      example: 7f1c1a4e-0a53-4f0e-9d0e-2f6a3d1b9c11
     RequestID:
       name: id
       in: path
       required: true
       schema: { type: string }
+      example: req_example
   responses:
-    Error:
-      description: Error
+    Unauthorized:
+      description: "`unauthorized`: missing or unknown API key"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorBody" }
+    NotFound:
+      description: "`not_found`: unknown request, or not owned by the application"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorBody" }
+    BodyTooLarge:
+      description: "`body_too_large`"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorBody" }
+    IdempotencyKeyRequired:
+      description: "`idempotency_key_required`"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorBody" }
+    IdempotencyReused:
+      description: "`idempotency_key_reused`"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorBody" }
+    IdempotencyConflict:
+      description: "`idempotency_in_progress`, `conflict`"
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorBody" }
@@ -328,29 +513,33 @@ components:
           type: object
           required: [code, message]
           properties:
-            code: { type: string }
+            code:
+              type: string
+              examples: [invalid_request]
+              description: |
+                One of: `unauthorized`, `idempotency_key_required`, `idempotency_key_reused`, `idempotency_in_progress`, `invalid_request`, `body_too_large`, `unsupported_media_type`, `document_digest_mismatch`, `pdf_too_large`, `pdf_malformed`, `pdf_encrypted`, `pdf_signed`, `pdf_too_many_pages`, `pdf_unsupported`, `not_found`, `invalid_state`, `request_not_open`, `request_expired`, `signer_not_ready`, `assertion_email_mismatch`, `return_url_not_allowed`, `artifacts_not_ready`, `pdf_evidence_mismatch`, `conflict`, `internal`.
             message: { type: string }
     Document:
       type: object
       required: [id, sha256, size, pages]
       properties:
-        id: { type: string }
-        sha256: { type: string }
-        size: { type: integer }
+        id: { type: string, examples: [doc_example] }
+        sha256: { type: string, pattern: "^[0-9a-f]{64}$", description: Lowercase hexadecimal SHA-256 of the PDF. }
+        size: { type: integer, description: Bytes }
         pages: { type: integer }
     SignerInput:
       type: object
       required: [ref, name, email]
       properties:
-        ref: { type: string, maxLength: 128, description: Application's opaque id, unique within the request }
-        name: { type: string, maxLength: 200 }
-        email: { type: string, format: email }
-        order: { type: integer, minimum: 1, description: "Defaults to the position in the list. Sequential routing: distinct values, lowest signs first." }
+        ref: { type: string, minLength: 1, maxLength: 128, description: Application's opaque id, unique within the request }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        email: { type: string, format: email, description: Plain address, no display name. }
+        order: { type: integer, minimum: 1, description: "Defaults to the position in the list (1-based). Sequential routing: distinct values, lowest signs first." }
     CreateSigningRequest:
       type: object
       required: [document_id, signers, routing, expires_at]
       properties:
-        document_id: { type: string }
+        document_id: { type: string, description: A document of this application. }
         signers:
           type: array
           minItems: 1
@@ -359,10 +548,16 @@ components:
         routing: { type: string, enum: [parallel, sequential] }
         assurance: { type: string, enum: [email_code], default: email_code }
         consent_version: { type: string, enum: [v1], default: v1 }
-        locale: { type: string, enum: [en, pt-PT], default: en }
+        locale: { type: string, enum: [en, pt-PT], default: en, description: Language of the signing pages and consent text. }
         expires_at: { type: string, format: date-time, description: In the future and within one year }
-        external_ref: { type: string, maxLength: 256 }
-        metadata: { type: object, description: "Opaque to Inkless, returned as given; at most 8 KiB" }
+        external_ref: { type: string, maxLength: 256, description: The application's reference; returned as given. }
+        metadata: { type: object, description: "Opaque to Inkless, returned as given; at most 8 KiB. Defaults to {}." }
+      examples:
+        - document_id: doc_example
+          signers:
+            - { ref: signer-1, name: Alex Example, email: alex@example.test }
+          routing: parallel
+          expires_at: "2030-01-31T12:00:00Z"
     Signer:
       type: object
       required: [ref, name, email, order, state]
@@ -377,24 +572,24 @@ components:
         decline_reason: { type: string }
     SigningRequest:
       type: object
-      required: [id, state, sequence, routing, assurance, consent_version, locale, expires_at, document, signers, artifacts_ready, created_at, updated_at]
+      required: [id, state, sequence, external_ref, metadata, routing, assurance, consent_version, locale, expires_at, document, signers, artifacts_ready, created_at, updated_at]
       properties:
         id: { type: string }
         state: { type: string, enum: [draft, issued, partially_signed, completed, declined, expired, revoked] }
         sequence: { type: integer, description: Sequence of the latest event; 0 for drafts }
-        external_ref: { type: string }
+        external_ref: { type: string, description: Empty when not given. }
         metadata: { type: object }
         routing: { type: string, enum: [parallel, sequential] }
-        assurance: { type: string }
-        consent_version: { type: string }
-        locale: { type: string }
+        assurance: { type: string, enum: [email_code] }
+        consent_version: { type: string, enum: [v1] }
+        locale: { type: string, enum: [en, pt-PT] }
         expires_at: { type: string, format: date-time }
         document: { $ref: "#/components/schemas/Document" }
         signers:
           type: array
           items: { $ref: "#/components/schemas/Signer" }
         revoke_reason: { type: string }
-        artifacts_ready: { type: boolean, description: final.pdf and evidence.zip can be downloaded }
+        artifacts_ready: { type: boolean, description: "`final.pdf` and `evidence.zip` can be downloaded." }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
         issued_at: { type: string, format: date-time }
@@ -405,40 +600,44 @@ components:
       properties:
         data:
           type: array
+          maxItems: 100
           items: { $ref: "#/components/schemas/SigningRequest" }
-        next_cursor: { type: string }
+        next_cursor: { type: string, description: Present when more requests follow. Pass as `cursor`. }
     Assertion:
       type: object
       required: [subject, email, method, authenticated_at]
       description: The application's statement about the signer it authenticated. Stored as received in the evidence.
       properties:
-        subject: { type: string }
+        subject: { type: string, minLength: 1 }
         email: { type: string, format: email }
-        method: { type: string, examples: [password, sso, magic_link] }
+        method: { type: string, minLength: 1, examples: [password, sso, magic_link] }
         authenticated_at: { type: string, format: date-time }
         assurance: { type: string }
     Session:
       type: object
       required: [url, expires_at]
       properties:
-        url: { type: string, format: uri }
-        expires_at: { type: string, format: date-time }
+        url: { type: string, format: uri, description: One-use signing link. }
+        expires_at: { type: string, format: date-time, description: When the link stops working if unopened. }
     Event:
       type: object
-      required: [id, type, created_at, request_id, sequence, request]
+      required: [id, type, created_at, request_id, external_ref, sequence, request]
       properties:
-        id: { type: string }
+        id: { type: string, description: Unique per event; equals the `webhook-id` header. }
         type:
           type: string
           enum: [request.issued, signer.ready, signer.viewed, signer.signed, signer.declined, request.completed, request.declined, request.expired, request.revoked]
         created_at: { type: string, format: date-time }
         request_id: { type: string }
-        external_ref: { type: string }
-        sequence: { type: integer }
-        request: { $ref: "#/components/schemas/SigningRequest" }
+        external_ref: { type: string, description: Empty when not given. }
+        sequence: { type: integer, description: Increases per request; equals `request.sequence`. }
+        request:
+          description: The request as of this event. `artifacts_ready` is true for `request.completed`.
+          allOf:
+            - $ref: "#/components/schemas/SigningRequest"
     WebhookDelivery:
       type: object
-      required: [event_id, type, request_id, attempts, created_at]
+      required: [event_id, type, request_id, attempts, created_at, failed_at]
       properties:
         event_id: { type: string }
         type: { type: string }

@@ -1,6 +1,6 @@
 # ADR 0003: RSA-3072 seal key, P-256 for evidence and key list
 
-Status: accepted, date 2026-11-28
+Status: superseded by [ADR 0008](0008-one-kms-key.md) for the seal key type, date 2026-11-28
 
 ## Decision
 

@@ -9,14 +9,14 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/edgar4/inkless/client"
+	"github.com/edgar4/inkless/storage"
 )
 
 var brandColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
-type NewApplication struct {
+// ApplicationSettings are the editable settings of an application.
+type ApplicationSettings struct {
 	Name           string
 	BrandColor     string
 	WebhookURL     string
@@ -24,48 +24,135 @@ type NewApplication struct {
 }
 
 type Credentials struct {
-	ApplicationID string
-	APIKey        string
-	WebhookSecret string
+	ApplicationID string `json:"application_id"`
+	APIKey        string `json:"api_key,omitempty"`
+	WebhookSecret string `json:"webhook_secret,omitempty"`
 }
 
-// CreateApplication registers an API client and returns its secrets once.
-func (s *Service) CreateApplication(ctx context.Context, a NewApplication) (*Credentials, error) {
-	if a.Name == "" {
-		return nil, errf(422, "invalid_request", "name is required")
+func (a ApplicationSettings) validate() error {
+	if a.Name == "" || len(a.Name) > 200 {
+		return errf(422, "invalid_request", "name must be 1-200 characters")
 	}
 	if a.BrandColor != "" && !brandColor.MatchString(a.BrandColor) {
-		return nil, errf(422, "invalid_request", "brand color must be #rrggbb")
+		return errf(422, "invalid_request", "brand color must be #rrggbb")
+	}
+	if a.WebhookURL != "" {
+		if u, err := url.Parse(a.WebhookURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return errf(422, "invalid_request", "webhook URL must be an absolute http(s) URL")
+		}
 	}
 	for _, o := range a.AllowedOrigins {
 		if u, err := url.Parse(o); err != nil || u.Scheme == "" || u.Host == "" || u.Path != "" {
-			return nil, errf(422, "invalid_request", "origin %q must be scheme://host[:port]", o)
+			return errf(422, "invalid_request", "origin %q must be scheme://host[:port]", o)
 		}
 	}
-	c := &Credentials{
-		ApplicationID: newID("app"),
-		APIKey:        "ink_" + token(),
-		WebhookSecret: "whsec_" + base64.StdEncoding.EncodeToString(randBytes(24)),
+	return nil
+}
+
+func newAPIKey() string { return "ink_" + token() }
+
+func newWebhookSecret() string { return "whsec_" + base64.StdEncoding.EncodeToString(randBytes(24)) }
+
+// CreateApplication registers an API client and returns its secrets once.
+func (s *Service) CreateApplication(ctx context.Context, a ApplicationSettings) (*Credentials, error) {
+	if err := a.validate(); err != nil {
+		return nil, err
 	}
-	err := s.tx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO applications (id, name, brand_color, webhook_url, allowed_origins) VALUES ($1,$2,$3,$4,$5)`,
-			c.ApplicationID, a.Name, a.BrandColor, a.WebhookURL, a.AllowedOrigins); err != nil {
+	c := &Credentials{ApplicationID: newID("app"), APIKey: newAPIKey(), WebhookSecret: newWebhookSecret()}
+	now := s.now()
+	err := s.tx(ctx, func(x storage.Tx) error {
+		if err := x.InsertApplication(ctx, storage.Application{ID: c.ApplicationID, Name: a.Name, BrandColor: a.BrandColor,
+			WebhookURL: a.WebhookURL, AllowedOrigins: a.AllowedOrigins, CreatedAt: now}); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO api_keys (hash, application_id) VALUES ($1,$2)`, sha(c.APIKey), c.ApplicationID); err != nil {
+		if err := x.InsertAPIKey(ctx, storage.APIKey{Hash: sha(c.APIKey), ApplicationID: c.ApplicationID, CreatedAt: now}); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO webhook_secrets (application_id, secret) VALUES ($1,$2)`, c.ApplicationID, c.WebhookSecret)
+		return x.InsertWebhookSecret(ctx, storage.WebhookSecret{ApplicationID: c.ApplicationID, Secret: c.WebhookSecret, CreatedAt: now})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// Applications lists all applications.
+func (s *Service) Applications(ctx context.Context) ([]storage.Application, error) {
+	var out []storage.Application
+	err := s.tx(ctx, func(x storage.Tx) error {
+		var err error
+		out, err = x.Applications(ctx)
 		return err
 	})
-	return c, err
+	return out, err
+}
+
+// UpdateApplication changes an application's settings; edit receives the
+// current settings.
+func (s *Service) UpdateApplication(ctx context.Context, id string, edit func(*ApplicationSettings)) error {
+	return s.tx(ctx, func(x storage.Tx) error {
+		a, err := x.Application(ctx, id)
+		if err != nil {
+			return err
+		}
+		set := ApplicationSettings{a.Name, a.BrandColor, a.WebhookURL, a.AllowedOrigins}
+		edit(&set)
+		if err := set.validate(); err != nil {
+			return err
+		}
+		a.Name, a.BrandColor, a.WebhookURL, a.AllowedOrigins = set.Name, set.BrandColor, set.WebhookURL, set.AllowedOrigins
+		return x.UpdateApplication(ctx, *a)
+	})
+}
+
+// RotateAPIKey revokes the application's API keys and returns a new one.
+func (s *Service) RotateAPIKey(ctx context.Context, id string) (*Credentials, error) {
+	c := &Credentials{ApplicationID: id, APIKey: newAPIKey()}
+	now := s.now()
+	err := s.tx(ctx, func(x storage.Tx) error {
+		if _, err := x.Application(ctx, id); err != nil {
+			return err
+		}
+		if err := x.RevokeAPIKeys(ctx, id, now); err != nil {
+			return err
+		}
+		return x.InsertAPIKey(ctx, storage.APIKey{Hash: sha(c.APIKey), ApplicationID: id, CreatedAt: now})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// RotateWebhookSecret adds a new webhook secret. Current secrets keep
+// signing deliveries for overlap, so receivers can switch without gaps.
+func (s *Service) RotateWebhookSecret(ctx context.Context, id string, overlap time.Duration) (*Credentials, error) {
+	c := &Credentials{ApplicationID: id, WebhookSecret: newWebhookSecret()}
+	now := s.now()
+	err := s.tx(ctx, func(x storage.Tx) error {
+		if _, err := x.Application(ctx, id); err != nil {
+			return err
+		}
+		if err := x.ExpireWebhookSecrets(ctx, id, now.Add(overlap)); err != nil {
+			return err
+		}
+		return x.InsertWebhookSecret(ctx, storage.WebhookSecret{ApplicationID: id, Secret: c.WebhookSecret, CreatedAt: now})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 // Authenticate resolves a bearer API key to its application.
 func (s *Service) Authenticate(ctx context.Context, apiKey string) (string, error) {
 	var app string
-	err := s.db.QueryRow(ctx, `SELECT application_id FROM api_keys WHERE hash = $1 AND revoked_at IS NULL`, sha(apiKey)).Scan(&app)
-	if errors.Is(err, pgx.ErrNoRows) {
+	err := s.tx(ctx, func(x storage.Tx) error {
+		var err error
+		app, err = x.APIKeyApplication(ctx, sha(apiKey))
+		return err
+	})
+	if errors.Is(err, storage.ErrNotFound) {
 		return "", errf(401, "unauthorized", "invalid API key")
 	}
 	return app, err
@@ -83,58 +170,58 @@ func (s *Service) IdempotencyBegin(ctx context.Context, app, key string, reqHash
 	if key == "" || len(key) > 255 {
 		return nil, errf(400, "idempotency_key_required", "an Idempotency-Key header (1-255 characters) is required on POST")
 	}
-	tag, err := s.db.Exec(ctx, `INSERT INTO idempotency_keys (application_id, key, request_hash) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, app, key, reqHash)
-	if err != nil {
-		return nil, err
-	}
-	if tag.RowsAffected() == 1 {
-		return nil, nil
-	}
-	var h, body []byte
-	var status int
-	if err := s.db.QueryRow(ctx, `SELECT request_hash, status, response FROM idempotency_keys WHERE application_id=$1 AND key=$2`, app, key).Scan(&h, &status, &body); err != nil {
-		return nil, err
-	}
-	switch {
-	case !bytes.Equal(h, reqHash):
-		return nil, errf(422, "idempotency_key_reused", "this Idempotency-Key was used for a different request")
-	case status == 0:
-		return nil, errf(409, "idempotency_in_progress", "a request with this Idempotency-Key is still in progress")
-	}
-	return &Stored{Status: status, Body: body}, nil
+	var out *Stored
+	err := s.tx(ctx, func(x storage.Tx) error {
+		out = nil
+		ok, err := x.InsertIdempotency(ctx, storage.Idempotency{ApplicationID: app, Key: key, RequestHash: reqHash, CreatedAt: s.now()})
+		if err != nil || ok {
+			return err
+		}
+		k, err := x.Idempotency(ctx, app, key)
+		if errors.Is(err, storage.ErrNotFound) {
+			return storage.ErrConflict
+		}
+		if err != nil {
+			return err
+		}
+		switch {
+		case !bytes.Equal(k.RequestHash, reqHash):
+			return errf(422, "idempotency_key_reused", "this Idempotency-Key was used for a different request")
+		case k.Status == 0:
+			return errf(409, "idempotency_in_progress", "a request with this Idempotency-Key is still in progress")
+		}
+		out = &Stored{Status: k.Status, Body: k.Response}
+		return nil
+	})
+	return out, err
 }
 
 // IdempotencyEnd records the response, or releases the key after a server
 // error so the client can retry.
 func (s *Service) IdempotencyEnd(ctx context.Context, app, key string, status int, body []byte) error {
-	var err error
-	if status >= 500 {
-		_, err = s.db.Exec(ctx, `DELETE FROM idempotency_keys WHERE application_id=$1 AND key=$2`, app, key)
-	} else {
-		_, err = s.db.Exec(ctx, `UPDATE idempotency_keys SET status=$3, response=$4 WHERE application_id=$1 AND key=$2`, app, key, status, body)
-	}
-	return err
+	return s.tx(ctx, func(x storage.Tx) error {
+		if status >= 500 {
+			return x.DeleteIdempotency(ctx, app, key)
+		}
+		return x.CompleteIdempotency(ctx, app, key, status, body)
+	})
 }
 
 // FailedDeliveries lists webhook deliveries that exhausted their retries.
 func (s *Service) FailedDeliveries(ctx context.Context, app string) ([]client.WebhookDelivery, error) {
-	rows, err := s.db.Query(ctx, `SELECT event_id, type, request_id, attempts, last_error, created_at, failed_at
-		FROM webhook_deliveries WHERE application_id=$1 AND failed_at IS NOT NULL ORDER BY failed_at DESC LIMIT 100`, app)
-	if err != nil {
-		return nil, err
-	}
 	out := []client.WebhookDelivery{}
-	for rows.Next() {
-		var d client.WebhookDelivery
-		if err := rows.Scan(&d.EventID, &d.Type, &d.RequestID, &d.Attempts, &d.LastError, &d.CreatedAt, &d.FailedAt); err != nil {
-			return nil, err
+	err := s.tx(ctx, func(x storage.Tx) error {
+		ds, err := x.FailedDeliveries(ctx, app, 100)
+		out = out[:0]
+		for _, d := range ds {
+			out = append(out, client.WebhookDelivery{EventID: d.EventID, Type: d.Type, RequestID: d.RequestID, Attempts: d.Attempts,
+				LastError: d.LastError, CreatedAt: d.CreatedAt, FailedAt: d.FailedAt})
 		}
-		out = append(out, d)
-	}
-	return out, rows.Err()
+		return err
+	})
+	return out, err
 }
 
 func (s *Service) pruneIdempotency(ctx context.Context) error {
-	_, err := s.db.Exec(ctx, `DELETE FROM idempotency_keys WHERE created_at < $1`, s.now().Add(-24*time.Hour))
-	return err
+	return s.tx(ctx, func(x storage.Tx) error { return x.PruneIdempotency(ctx, s.now().Add(-24*time.Hour)) })
 }
