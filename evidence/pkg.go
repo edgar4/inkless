@@ -9,18 +9,28 @@ import (
 	"strings"
 )
 
+// Manifest is manifest.json. It is not signed: it detects accidental damage
+// and lists the contents.
 type Manifest struct {
-	Format    string            `json:"format"`
-	RequestID string            `json:"request_id"`
-	Files     map[string]string `json:"files"`
+	Format    string `json:"format"`
+	RequestID string `json:"request_id"`
+	// Files maps each entry name except the manifest to the lowercase hex
+	// SHA-256 of its bytes.
+	Files map[string]string `json:"files"`
 }
 
+// Limits bound the resources ReadZip spends on a package.
 type Limits struct {
-	MaxFiles     int
-	MaxFileSize  int64
+	// MaxFiles is the maximum number of entries.
+	MaxFiles int
+	// MaxFileSize is the maximum decompressed size of one entry in bytes.
+	MaxFileSize int64
+	// MaxTotalSize is the maximum decompressed size of all entries in bytes.
 	MaxTotalSize int64
 }
 
+// DefaultLimits are the limits used by the verifier when none are set: 16
+// entries, 64 MiB per entry and 192 MiB in total.
 var DefaultLimits = Limits{MaxFiles: 16, MaxFileSize: 64 << 20, MaxTotalSize: 192 << 20}
 
 // ReadZip reads a package into memory, enforcing limits and rejecting unsafe,
@@ -28,7 +38,7 @@ var DefaultLimits = Limits{MaxFiles: 16, MaxFileSize: 64 << 20, MaxTotalSize: 19
 func ReadZip(data []byte, l Limits) (map[string][]byte, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open zip: %w", err)
 	}
 	if len(zr.File) > l.MaxFiles {
 		return nil, fmt.Errorf("too many entries (%d > %d)", len(zr.File), l.MaxFiles)
@@ -45,10 +55,10 @@ func ReadZip(data []byte, l Limits) (map[string][]byte, error) {
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		b, err := io.ReadAll(io.LimitReader(rc, l.MaxFileSize+1))
-		rc.Close()
+		_ = rc.Close()
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}

@@ -38,6 +38,7 @@ const (
 	pdfSubFilterOld = "/SubFilter /adbe.pkcs7.detached"
 	pdfSubFilterNew = "/SubFilter /ETSI.CAdES.detached"
 	tsaTokenBudget  = 9000
+	tsaHexBudget    = uint32(2 * tsaTokenBudget)
 )
 
 var byteRangeRE = regexp.MustCompile(`/ByteRange ?\[(\d+) +(\d+) +(\d+) +(\d+) *\]`)
@@ -90,8 +91,16 @@ func (placeholderSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, err
 	return make([]byte, 64), nil
 }
 
-func raw(v any) (asn1.RawValue, error) {
+func marshal(v any) ([]byte, error) {
 	b, err := asn1.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("seal: encode asn1: %w", err)
+	}
+	return b, nil
+}
+
+func raw(v any) (asn1.RawValue, error) {
+	b, err := marshal(v)
 	return asn1.RawValue{FullBytes: b}, err
 }
 
@@ -100,13 +109,13 @@ func newAttribute(oid asn1.ObjectIdentifier, v any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return asn1.Marshal(attribute{oid, []asn1.RawValue{rv}})
+	return marshal(attribute{oid, []asn1.RawValue{rv}})
 }
 
 // cades rewrites the signature of a PDF produced by pdfsign into a PAdES
 // baseline B-T CMS: SubFilter ETSI.CAdES.detached, no signing-time, and the
 // RFC 3161 token over the signature value as an unsigned attribute.
-func cades(ctx context.Context, pdf []byte, o Options) ([]byte, error) {
+func cades(ctx context.Context, pdf []byte, o *Options) ([]byte, error) {
 	i := bytes.LastIndex(pdf, []byte(pdfSubFilterOld))
 	m := byteRangeRE.FindAllSubmatchIndex(pdf, -1)
 	if i < 0 || len(m) == 0 {
@@ -117,7 +126,7 @@ func cades(ctx context.Context, pdf []byte, o Options) ([]byte, error) {
 		s := m[len(m)-1][2*j+2 : 2*j+4]
 		n, err := strconv.Atoi(string(pdf[s[0]:s[1]]))
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("seal: parse byte range: %w", err)
 		}
 		br[j] = n
 	}
@@ -142,10 +151,10 @@ func cades(ctx context.Context, pdf []byte, o Options) ([]byte, error) {
 	return pdf, nil
 }
 
-func buildCMS(ctx context.Context, digest []byte, o Options) ([]byte, error) {
+func buildCMS(ctx context.Context, digest []byte, o *Options) ([]byte, error) {
 	cert := o.Chain[0]
 	certHash := sha256.Sum256(cert.Raw)
-	ess, err := asn1.Marshal(signingCertificateV2{[]essCertIDv2{{
+	ess, err := marshal(signingCertificateV2{[]essCertIDv2{{
 		CertHash: certHash[:],
 		IssuerSerial: issuerSerial{
 			[]asn1.RawValue{{Class: asn1.ClassContextSpecific, Tag: 4, IsCompound: true, Bytes: cert.RawIssuer}},
@@ -164,15 +173,15 @@ func buildCMS(ctx context.Context, digest []byte, o Options) ([]byte, error) {
 		{oidMessageDgst, digest},
 		{oidSigCertV2, asn1.RawValue{FullBytes: ess}},
 	} {
-		b, err := newAttribute(a.oid, a.v)
-		if err != nil {
-			return nil, err
+		b, attrErr := newAttribute(a.oid, a.v)
+		if attrErr != nil {
+			return nil, attrErr
 		}
 		attrs = append(attrs, b)
 	}
 	slices.SortFunc(attrs, bytes.Compare)
 	body := bytes.Join(attrs, nil)
-	signedSet, err := asn1.Marshal(asn1.RawValue{Tag: asn1.TagSet, IsCompound: true, Bytes: body})
+	signedSet, err := marshal(asn1.RawValue{Tag: asn1.TagSet, IsCompound: true, Bytes: body})
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +198,7 @@ func buildCMS(ctx context.Context, digest []byte, o Options) ([]byte, error) {
 	sum := sha256.Sum256(signedSet)
 	sig, err := o.Signer.Sign(rand.Reader, sum[:], crypto.SHA256)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("seal: sign cms attributes: %w", err)
 	}
 
 	si := signerInfo{
@@ -204,15 +213,14 @@ func buildCMS(ctx context.Context, digest []byte, o Options) ([]byte, error) {
 		return nil, err
 	}
 	if o.TSAURL != "" {
-		token, err := (&tsa.Client{URL: o.TSAURL}).Timestamp(ctx, sig)
-		if err != nil {
+		var token, attr []byte
+		if token, err = (&tsa.Client{URL: o.TSAURL}).Timestamp(ctx, sig); err != nil {
 			return nil, fmt.Errorf("seal: signature timestamp: %w", err)
 		}
-		a, err := newAttribute(oidSigTimeStamp, asn1.RawValue{FullBytes: token})
-		if err != nil {
+		if attr, err = newAttribute(oidSigTimeStamp, asn1.RawValue{FullBytes: token}); err != nil {
 			return nil, err
 		}
-		si.Unsigned = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 1, IsCompound: true, Bytes: a}
+		si.Unsigned = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 1, IsCompound: true, Bytes: attr}
 	}
 
 	var certs []byte
@@ -226,9 +234,9 @@ func buildCMS(ctx context.Context, digest []byte, o Options) ([]byte, error) {
 		Signers:    []signerInfo{si},
 	}
 	sd.Encap.Type = oidData
-	inner, err := asn1.Marshal(sd)
+	inner, err := marshal(sd)
 	if err != nil {
 		return nil, err
 	}
-	return asn1.Marshal(contentInfo{oidSignedData, asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: inner}})
+	return marshal(contentInfo{oidSignedData, asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: inner}})
 }

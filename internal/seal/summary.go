@@ -13,11 +13,12 @@ import (
 	"golang.org/x/text/encoding/charmap"
 )
 
+// maxSummaryLines is the number of wrapped lines on one summary page.
 const maxSummaryLines = 60
 
-// summaryPage returns a pre-sign callback that appends an A4 page with the
-// given lines to the page tree, inside the seal's incremental update.
-// The first line is the title.
+// summaryPage returns a pre-sign callback that appends A4 pages with the
+// given lines to the page tree, inside the seal's incremental update. The
+// first line is the title; long text continues on further pages.
 func summaryPage(lines []string) func(*sign.SignContext) error {
 	return func(c *sign.SignContext) error {
 		root := c.PDFReader.Trailer().Key("Root").Key("Pages")
@@ -25,24 +26,34 @@ func summaryPage(lines []string) func(*sign.SignContext) error {
 		if rootID == 0 || root.Kind() != pdf.Dict {
 			return errors.New("seal: page tree root is not an indirect dictionary")
 		}
-		font, err := c.AddObject([]byte("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"))
+		add := func(obj []byte) (uint32, error) {
+			id, err := c.AddObject(obj)
+			if err != nil {
+				return 0, fmt.Errorf("seal: add object: %w", err)
+			}
+			return id, nil
+		}
+		font, err := add([]byte("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"))
 		if err != nil {
 			return err
 		}
-		bold, err := c.AddObject([]byte("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"))
+		bold, err := add([]byte("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"))
 		if err != nil {
 			return err
 		}
-		content := summaryContent(lines)
-		contents, err := c.AddObject(fmt.Appendf(nil, "<< /Length %d >>\nstream\n%s\nendstream", len(content), content))
-		if err != nil {
-			return err
-		}
-		page, err := c.AddObject(fmt.Appendf(nil,
-			"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 %d 0 R /F2 %d 0 R >> >> /Contents %d 0 R >>",
-			rootID, font, bold, contents))
-		if err != nil {
-			return err
+		var pages []uint32
+		for _, content := range summaryContents(lines) {
+			contents, cerr := add(fmt.Appendf(nil, "<< /Length %d >>\nstream\n%s\nendstream", len(content), content))
+			if cerr != nil {
+				return cerr
+			}
+			page, perr := add(fmt.Appendf(nil,
+				"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 %d 0 R /F2 %d 0 R >> >> /Contents %d 0 R >>",
+				rootID, font, bold, contents))
+			if perr != nil {
+				return perr
+			}
+			pages = append(pages, page)
 		}
 
 		var b bytes.Buffer
@@ -54,45 +65,61 @@ func summaryPage(lines []string) func(*sign.SignContext) error {
 				b.WriteString("[")
 				kids := root.Key("Kids")
 				for i := 0; i < kids.Len(); i++ {
-					if err := writeValue(&b, kids.Index(i), rootID); err != nil {
-						return err
+					kid := kids.Index(i)
+					if werr := writeValue(&b, &kid, rootID); werr != nil {
+						return werr
 					}
 					b.WriteString(" ")
 				}
-				fmt.Fprintf(&b, "%d 0 R]", page)
+				for _, page := range pages {
+					fmt.Fprintf(&b, "%d 0 R ", page)
+				}
+				b.WriteString("]")
 			case "Count":
-				fmt.Fprintf(&b, "%d", root.Key("Count").Int64()+1)
+				fmt.Fprintf(&b, "%d", root.Key("Count").Int64()+int64(len(pages)))
 			default:
-				if err := writeValue(&b, root.Key(k), rootID); err != nil {
-					return err
+				val := root.Key(k)
+				if werr := writeValue(&b, &val, rootID); werr != nil {
+					return werr
 				}
 			}
 		}
 		b.WriteString(" >>")
-		return c.UpdateObject(rootID, b.Bytes())
+		if err = c.UpdateObject(rootID, b.Bytes()); err != nil {
+			return fmt.Errorf("seal: update page tree: %w", err)
+		}
+		return nil
 	}
 }
 
-func summaryContent(lines []string) []byte {
+func summaryContents(lines []string) [][]byte {
 	var wrapped []string
 	for _, l := range lines {
 		wrapped = append(wrapped, wrap(l, 95)...)
 	}
-	if len(wrapped) > maxSummaryLines {
-		wrapped = append(wrapped[:maxSummaryLines-1], "...")
-	}
-	var b bytes.Buffer
-	b.WriteString("BT /F2 15 Tf 56 780 Td 13 TL")
-	for i, l := range wrapped {
-		if i == 1 {
-			b.WriteString(" /F1 9.5 Tf T*")
+	var pages [][]byte
+	for first, rest := true, wrapped; first || len(rest) > 0; first = false {
+		n := min(maxSummaryLines, len(rest))
+		var b bytes.Buffer
+		b.WriteString("BT 56 780 Td 13 TL")
+		for i, l := range rest[:n] {
+			switch {
+			case first && i == 0:
+				b.WriteString(" /F2 15 Tf")
+			case first && i == 1:
+				b.WriteString(" /F1 9.5 Tf T*")
+			case !first && i == 0:
+				b.WriteString(" /F1 9.5 Tf")
+			}
+			b.WriteString(" (")
+			b.Write(pdfText(l))
+			b.WriteString(") Tj T*")
 		}
-		b.WriteString(" (")
-		b.Write(pdfText(l))
-		b.WriteString(") Tj T*")
+		b.WriteString(" ET")
+		pages = append(pages, b.Bytes())
+		rest = rest[n:]
 	}
-	b.WriteString(" ET")
-	return b.Bytes()
+	return pages
 }
 
 func wrap(s string, width int) []string {
@@ -139,9 +166,9 @@ func pdfText(s string) []byte {
 	return out.Bytes()
 }
 
-// writeValue serialises a PDF value. Values whose pointer differs from the
+// writeValue serializes a PDF value. Values whose pointer differs from the
 // containing object are written as references.
-func writeValue(b *bytes.Buffer, v pdf.Value, container uint32) error {
+func writeValue(b *bytes.Buffer, v *pdf.Value, container uint32) error {
 	if p := v.GetPtr(); p.GetID() > 0 && p.GetID() != container {
 		fmt.Fprintf(b, "%d %d R", p.GetID(), p.GetGen())
 		return nil
@@ -163,7 +190,8 @@ func writeValue(b *bytes.Buffer, v pdf.Value, container uint32) error {
 		b.WriteString("<<")
 		for _, k := range v.Keys() {
 			b.WriteString(" /" + escapeName(k) + " ")
-			if err := writeValue(b, v.Key(k), container); err != nil {
+			val := v.Key(k)
+			if err := writeValue(b, &val, container); err != nil {
 				return err
 			}
 		}
@@ -174,13 +202,14 @@ func writeValue(b *bytes.Buffer, v pdf.Value, container uint32) error {
 			if i > 0 {
 				b.WriteString(" ")
 			}
-			if err := writeValue(b, v.Index(i), container); err != nil {
+			el := v.Index(i)
+			if err := writeValue(b, &el, container); err != nil {
 				return err
 			}
 		}
 		b.WriteString("]")
 	default:
-		return errors.New("seal: cannot serialise a direct stream in the page tree root")
+		return errors.New("seal: cannot serialize a direct stream in the page tree root")
 	}
 	return nil
 }

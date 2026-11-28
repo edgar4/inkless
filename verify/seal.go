@@ -10,9 +10,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
 	"time"
 
-	"github.com/digitorus/pdf"
 	"github.com/digitorus/pkcs7"
 	"github.com/digitorus/timestamp"
 )
@@ -21,6 +23,7 @@ var (
 	oidTimeStampToken       = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 2, 14}
 	oidSigningCertificateV2 = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 2, 47}
 	oidSHA256               = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}
+	oidDocumentSigning      = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 3, 36}
 )
 
 // checkToken verifies an RFC 3161 token over message. The returned time is
@@ -44,7 +47,7 @@ func checkToken(token, message []byte, roots *x509.CertPool) (Status, time.Time,
 		return Failed, ts.Time, "token uses an unsupported hash algorithm"
 	}
 	h := ts.HashAlgorithm.New()
-	h.Write(message)
+	_, _ = h.Write(message)
 	if !bytes.Equal(h.Sum(nil), ts.HashedMessage) {
 		return Failed, ts.Time, "imprint does not match"
 	}
@@ -64,13 +67,34 @@ func checkToken(token, message []byte, roots *x509.CertPool) (Status, time.Time,
 	return Passed, ts.Time, fmt.Sprintf("genTime %s by %q", fmtTime(ts.Time), tsaCert.Subject.CommonName)
 }
 
-type sigField struct {
-	byteRange []int64
+var byteRangePattern = regexp.MustCompile(`/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]`)
+
+// byteRanges returns every /ByteRange array in data. The PDF is not parsed:
+// a parser would add attack surface, and the digests and signatures that
+// decide integrity are computed over data itself, so a misleading entry can
+// only make verification fail.
+func byteRanges(data []byte) [][]int64 {
+	var out [][]int64
+	for _, m := range byteRangePattern.FindAllSubmatch(data, -1) {
+		br := make([]int64, 4)
+		ok := true
+		for i := range br {
+			var err error
+			if br[i], err = strconv.ParseInt(string(m[i+1]), 10, 64); err != nil {
+				ok = false
+			}
+		}
+		if ok {
+			out = append(out, br)
+		}
+	}
+	return out
 }
 
 // checkSeal returns the seal check and, for PDF-only verification, a document
-// integrity check derived from the seal's byte range and message digest.
-func checkSeal(data []byte, opts Options, extra []*x509.Certificate) (seal, integrity Check) {
+// integrity check derived from the seal's byte range and message digest. keys
+// binds the seal key to a key-list entry.
+func checkSeal(data []byte, opts *Options, extra []*x509.Certificate, keys keyList) (seal, integrity Check) {
 	defer func() {
 		if r := recover(); r != nil {
 			seal = check(CheckSeal, Failed, "unparseable PDF: %v", r)
@@ -81,43 +105,36 @@ func checkSeal(data []byte, opts Options, extra []*x509.Certificate) (seal, inte
 	if data == nil {
 		return sfail("final.pdf missing"), check(CheckDocument, Failed, "final.pdf missing")
 	}
-	size := int64(len(data))
-	rdr, err := pdf.NewReader(bytes.NewReader(data), size)
-	if err != nil {
-		return sfail("unparseable PDF: %v", err), check(CheckDocument, Failed, "unparseable PDF")
+	if !bytes.HasPrefix(data, []byte("%PDF-")) {
+		return sfail("not a PDF"), check(CheckDocument, Failed, "unparseable PDF")
 	}
-	sigs := signatureFields(rdr.Trailer().Key("Root").Key("AcroForm").Key("Fields"), 0)
-	if len(sigs) == 0 {
+	candidates := byteRanges(data)
+	if len(candidates) == 0 {
 		return sfail("no signature"), check(CheckDocument, Indeterminate, "no seal or evidence to check integrity against")
 	}
-	var br []int64
-	for _, s := range sigs {
-		if len(s.byteRange) == 4 && s.byteRange[2]+s.byteRange[3] == size {
-			br = s.byteRange
+	size := int64(len(data))
+	var p7 *pkcs7.PKCS7
+	var failSeal, failDoc Check
+	covering := 0
+	for i := len(candidates) - 1; i >= 0; i-- {
+		br := candidates[i]
+		if br[2] > size || br[3] != size-br[2] {
+			continue
+		}
+		covering++
+		var s, d Check
+		if p7, s, d = openSeal(data, br); p7 != nil {
+			break
+		}
+		if covering == 1 {
+			failSeal, failDoc = s, d
 		}
 	}
-	if br == nil {
+	if covering == 0 {
 		return sfail("no signature covers the end of the file"), check(CheckDocument, Failed, "bytes were added after the last signature")
 	}
-	if br[0] != 0 || br[1] <= 0 || br[2] <= br[1]+1 || br[3] < 0 {
-		return sfail("malformed ByteRange"), check(CheckDocument, Failed, "malformed ByteRange")
-	}
-	hole := data[br[1]:br[2]]
-	contents, err := hex.DecodeString(string(hole[1 : len(hole)-1]))
-	if hole[0] != '<' || hole[len(hole)-1] != '>' || err != nil {
-		return sfail("ByteRange gap is not exactly the signature Contents"), check(CheckDocument, Failed, "ByteRange leaves unsigned bytes")
-	}
-	p7, err := pkcs7.Parse(contents)
-	if err != nil {
-		return sfail("unparseable CMS signature: %v", err), check(CheckDocument, Indeterminate, "seal unreadable")
-	}
-	p7.Content = append(append([]byte{}, data[:br[1]]...), data[br[2]:]...)
-	if err := p7.Verify(); err != nil {
-		var mm *pkcs7.MessageDigestMismatchError
-		if errors.As(err, &mm) {
-			return sfail("signed bytes were modified"), check(CheckDocument, Failed, "signed bytes do not match the seal's message digest")
-		}
-		return sfail("CMS signature invalid: %v", err), check(CheckDocument, Indeterminate, "seal signature invalid")
+	if p7 == nil {
+		return failSeal, failDoc
 	}
 	integrity = check(CheckDocument, Passed, "seal covers the whole file and its digest matches (no evidence to compare D0/D1)")
 
@@ -126,6 +143,9 @@ func checkSeal(data []byte, opts Options, extra []*x509.Certificate) (seal, inte
 		return sfail("CMS must have exactly one signer"), integrity
 	}
 	if err := checkSigningCertV2(p7, signer); err != nil {
+		return sfail("%v", err), integrity
+	}
+	if err := checkSealUsage(signer); err != nil {
 		return sfail("%v", err), integrity
 	}
 	var token []byte
@@ -154,30 +174,95 @@ func checkSeal(data []byte, opts Options, extra []*x509.Certificate) (seal, inte
 	}); err != nil {
 		return sfail("seal certificate %q not trusted at %s: %v", signer.Subject.CommonName, fmtTime(tsTime), err), integrity
 	}
-	if tsStatus == Indeterminate {
-		return check(CheckSeal, Indeterminate, "seal by %q chains to a trust anchor; signature timestamp %s", signer.Subject.CommonName, tsWhy), integrity
+	bindStatus, bindWhy := bindSealKey(signer, keys, tsTime, tsStatus == Passed)
+	if bindStatus == Failed {
+		return sfail("%s", bindWhy), integrity
 	}
-	return check(CheckSeal, Passed, "sealed by %q (chain trusted); signature timestamp %s", signer.Subject.CommonName, tsWhy), integrity
+	status := bindStatus
+	if tsStatus == Indeterminate {
+		status = Indeterminate
+	}
+	return check(CheckSeal, status, "sealed by %q (chain trusted); signature timestamp %s; %s", signer.Subject.CommonName, tsWhy, bindWhy), integrity
 }
 
-func signatureFields(fields pdf.Value, depth int) []sigField {
-	if depth > 8 || fields.Kind() != pdf.Array {
+// openSeal checks one ByteRange candidate: the gap must be exactly the hex
+// Contents of a CMS signature whose message digest matches the rest of the
+// file. It returns the CMS, or nil and the checks to report.
+func openSeal(data []byte, br []int64) (p7 *pkcs7.PKCS7, seal, doc Check) {
+	fail := func(s, d Check) (*pkcs7.PKCS7, Check, Check) { return nil, s, d }
+	sfail := func(f string, a ...any) Check { return check(CheckSeal, Failed, f, a...) }
+	if br[0] != 0 || br[1] <= 0 || br[2] <= br[1]+1 {
+		return fail(sfail("malformed ByteRange"), check(CheckDocument, Failed, "malformed ByteRange"))
+	}
+	hole := data[br[1]:br[2]]
+	if hole[0] != '<' || hole[len(hole)-1] != '>' {
+		return fail(sfail("ByteRange gap is not exactly the signature Contents"), check(CheckDocument, Failed, "ByteRange leaves unsigned bytes"))
+	}
+	contents, err := hex.DecodeString(string(hole[1 : len(hole)-1]))
+	if err != nil {
+		return fail(sfail("ByteRange gap is not exactly the signature Contents"), check(CheckDocument, Failed, "ByteRange leaves unsigned bytes"))
+	}
+	p7, err = pkcs7.Parse(contents)
+	if err != nil {
+		return fail(sfail("unparseable CMS signature: %v", err), check(CheckDocument, Indeterminate, "seal unreadable"))
+	}
+	p7.Content = append(append([]byte{}, data[:br[1]]...), data[br[2]:]...)
+	if err := p7.Verify(); err != nil {
+		var mm *pkcs7.MessageDigestMismatchError
+		if errors.As(err, &mm) {
+			return fail(sfail("signed bytes were modified"), check(CheckDocument, Failed, "signed bytes do not match the seal's message digest"))
+		}
+		return fail(sfail("CMS signature invalid: %v", err), check(CheckDocument, Indeterminate, "seal signature invalid"))
+	}
+	return p7, Check{}, Check{}
+}
+
+// checkSealUsage requires a certificate meant for signing documents: key
+// usage digitalSignature or contentCommitment, and, if it names extended key
+// usages, documentSigning (or anyExtendedKeyUsage).
+func checkSealUsage(c *x509.Certificate) error {
+	if c.KeyUsage&(x509.KeyUsageDigitalSignature|x509.KeyUsageContentCommitment) == 0 {
+		return errors.New("seal certificate key usage allows neither digitalSignature nor contentCommitment")
+	}
+	if len(c.ExtKeyUsage)+len(c.UnknownExtKeyUsage) == 0 {
 		return nil
 	}
-	var out []sigField
-	for i := 0; i < fields.Len(); i++ {
-		f := fields.Index(i)
-		if v := f.Key("V"); f.Key("FT").Name() == "Sig" && v.Kind() == pdf.Dict {
-			brv := v.Key("ByteRange")
-			var br []int64
-			for j := 0; j < brv.Len(); j++ {
-				br = append(br, brv.Index(j).Int64())
-			}
-			out = append(out, sigField{byteRange: br})
-		}
-		out = append(out, signatureFields(f.Key("Kids"), depth+1)...)
+	if slices.Contains(c.ExtKeyUsage, x509.ExtKeyUsageAny) || slices.ContainsFunc(c.UnknownExtKeyUsage, oidDocumentSigning.Equal) {
+		return nil
 	}
-	return out
+	return errors.New("seal certificate is not valid for document signing")
+}
+
+// bindSealKey ties the seal certificate's public key to a key-list entry that
+// is valid at the signature timestamp. timeTrusted is false when the
+// timestamp token itself was not verified against TSA anchors.
+func bindSealKey(signer *x509.Certificate, keys keyList, at time.Time, timeTrusted bool) (status Status, reason string) {
+	switch {
+	case errors.Is(keys.err, errNoKeyList):
+		return Passed, "key-list binding not checked: no key list supplied, so a compromised seal key would not be detected"
+	case keys.err != nil:
+		return Indeterminate, fmt.Sprintf("key-list binding not checked: %v", keys.err)
+	case !keys.trusted:
+		return Indeterminate, "key-list binding not checked: no key-list root is pinned"
+	}
+	pub, ok := signer.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok {
+		return Indeterminate, "key-list binding not checked: unsupported seal key type"
+	}
+	for i := range keys.list.Keys {
+		k := &keys.list.Keys[i]
+		if !k.PublicKey.Valid() || !pub.Equal(k.PublicKey.Public().Key) {
+			continue
+		}
+		if err := k.ValidAt(at); err != nil {
+			return Failed, "seal key: " + err.Error()
+		}
+		if !timeTrusted && k.CompromisedAt != nil {
+			return Indeterminate, fmt.Sprintf("seal key is listed as kid %q, which is marked compromised, and no trusted timestamp shows the seal predates it", k.KID)
+		}
+		return Passed, fmt.Sprintf("seal key is kid %q in the key list", k.KID)
+	}
+	return Indeterminate, "seal key is not in the key list"
 }
 
 type essCertIDv2 struct {

@@ -3,7 +3,15 @@ package verify_test
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +22,7 @@ import (
 	"github.com/edgar4/inkless/internal/devpki"
 	"github.com/edgar4/inkless/internal/fixture"
 	"github.com/edgar4/inkless/internal/pack"
+	"github.com/edgar4/inkless/internal/seal"
 	"github.com/edgar4/inkless/verify"
 )
 
@@ -25,7 +34,12 @@ var (
 
 func build(t *testing.T, f fixture.Faults) *fixture.Fixture {
 	t.Helper()
-	pkiOnce.Do(func() { pki, pkiErr = devpki.New(time.Now()) })
+	pkiOnce.Do(func() {
+		pki, pkiErr = devpki.New(time.Now())
+		if pkiErr == nil {
+			pki.EvidenceKey = pki.Seal.Key.(*ecdsa.PrivateKey) //nolint:errcheck,forcetypeassert // devpki seal keys are ECDSA
+		}
+	})
 	if pkiErr != nil {
 		t.Fatal(pkiErr)
 	}
@@ -49,7 +63,7 @@ func rewrite(t *testing.T, zip []byte, name string, fn func([]byte) []byte) []by
 		t.Fatal(err)
 	}
 	var m evidence.Manifest
-	if err := json.Unmarshal(files[evidence.FileManifest], &m); err != nil {
+	if err = json.Unmarshal(files[evidence.FileManifest], &m); err != nil {
 		t.Fatal(err)
 	}
 	files[name] = fn(append([]byte{}, files[name]...))
@@ -69,8 +83,8 @@ func flipByte(at func([]byte) int) func([]byte) []byte {
 
 func inText(b []byte) int { return bytes.Index(b, []byte("Synthetic agreement")) + 2 }
 
-func replace(old, new string) func([]byte) []byte {
-	return func(b []byte) []byte { return bytes.Replace(b, []byte(old), []byte(new), 1) }
+func replace(oldS, newS string) func([]byte) []byte {
+	return func(b []byte) []byte { return bytes.Replace(b, []byte(oldS), []byte(newS), 1) }
 }
 
 // expect asserts the status of every check; unnamed checks must pass.
@@ -138,7 +152,7 @@ func TestPackage(t *testing.T) {
 		},
 		{
 			"other pinned root", valid.Zip, func() verify.Options { o := trust(valid); o.KeyListRoot = "AAAA"; return o }(),
-			map[string]verify.Status{verify.CheckEvidence: F},
+			map[string]verify.Status{verify.CheckEvidence: F, verify.CheckSeal: I},
 		},
 		{
 			"no trust data", valid.Zip,
@@ -215,7 +229,7 @@ func TestCompromisedKey(t *testing.T) {
 		expect(t, with(fx.Zip, list(fx.Now.Add(time.Hour))), nil)
 	})
 	t.Run("compromised before timestamp", func(t *testing.T) {
-		expect(t, with(fx.Zip, list(fx.Now.Add(-30*time.Minute))), map[string]verify.Status{verify.CheckEvidence: F})
+		expect(t, with(fx.Zip, list(fx.Now.Add(-30*time.Minute))), map[string]verify.Status{verify.CheckEvidence: F, verify.CheckSeal: F})
 	})
 	t.Run("compromised and timestamp untrusted", func(t *testing.T) {
 		expect(t, with(badTS.Zip, list(fx.Now.Add(time.Hour))), map[string]verify.Status{verify.CheckEvidence: I, verify.CheckTimestamp: F})
@@ -229,7 +243,7 @@ func TestCompromisedKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		expect(t, with(fx.Zip, kl), map[string]verify.Status{verify.CheckEvidence: F})
+		expect(t, with(fx.Zip, kl), map[string]verify.Status{verify.CheckEvidence: F, verify.CheckSeal: I})
 	})
 }
 
@@ -274,5 +288,96 @@ func TestUnreadablePackage(t *testing.T) {
 	r := verify.Package([]byte("not a zip"), verify.Options{})
 	if r.Get(verify.CheckPackage).Status != verify.Failed || !r.Failed() {
 		t.Fatal("want package failed")
+	}
+}
+
+func TestSealKeyBinding(t *testing.T) {
+	fx := build(t, fixture.Faults{})
+	F, I := verify.Failed, verify.Indeterminate
+	noEvidence := map[string]verify.Status{verify.CheckPackage: I, verify.CheckEvidence: I, verify.CheckAttribution: I, verify.CheckTimestamp: I}
+	with := func(seal verify.Status) map[string]verify.Status {
+		m := map[string]verify.Status{verify.CheckSeal: seal}
+		for k, v := range noEvidence {
+			m[k] = v
+		}
+		if seal == F {
+			m[verify.CheckDocument] = verify.Passed
+		}
+		return m
+	}
+	list := func(pub crypto.PublicKey, compromisedAt *time.Time) []byte {
+		b, err := pack.SignKeyList(fx.PKI.KeyListRoot, evidence.KeyList{
+			IssuedAt: fx.Now,
+			Keys: []evidence.Key{{
+				KID: "seal-1", Alg: string(jose.ES256), PublicKey: jose.JSONWebKey{Key: pub},
+				NotBefore: fx.Now.Add(-time.Hour), Status: evidence.KeyActive, CompromisedAt: compromisedAt,
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	opts := func(kl []byte) verify.Options {
+		o := trust(fx)
+		o.KeyLists = [][]byte{kl}
+		return o
+	}
+	early, late := fx.Now.Add(-30*time.Minute), fx.Now.Add(time.Hour)
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := fx.PKI.Seal.Key.Public()
+
+	t.Run("no key list", func(t *testing.T) {
+		r := verify.PDF(fx.Final, trust(fx))
+		expect(t, r, with(verify.Passed))
+		if !strings.Contains(r.Get(verify.CheckSeal).Reason, "key-list binding not checked") {
+			t.Errorf("reason does not state the limitation: %s", r.Get(verify.CheckSeal).Reason)
+		}
+	})
+	t.Run("listed", func(t *testing.T) { expect(t, verify.PDF(fx.Final, opts(list(pub, nil))), with(verify.Passed)) })
+	t.Run("compromised later", func(t *testing.T) {
+		expect(t, verify.PDF(fx.Final, opts(list(pub, &late))), with(verify.Passed))
+	})
+	t.Run("compromised earlier", func(t *testing.T) {
+		expect(t, verify.PDF(fx.Final, opts(list(pub, &early))), with(F))
+	})
+	t.Run("not listed", func(t *testing.T) {
+		expect(t, verify.PDF(fx.Final, opts(list(other.Public(), nil))), with(I))
+	})
+	t.Run("root not pinned", func(t *testing.T) {
+		o := opts(list(pub, &early))
+		o.KeyListRoot = ""
+		expect(t, verify.PDF(fx.Final, o), with(I))
+	})
+}
+
+// TestFakeByteRangeText seals a document that contains a /ByteRange array
+// which claims to cover the end of the final file, as an attacker who controls
+// the content could write.
+func TestFakeByteRangeText(t *testing.T) {
+	fx := build(t, fixture.Faults{})
+	srv := httptest.NewServer(devpki.TSAHandler(fx.PKI.TSA, time.Now))
+	defer srv.Close()
+	sealWith := func(size int) []byte {
+		doc := fixture.SyntheticPDF("Synthetic agreement.", fmt.Sprintf("/ByteRange [0 100 200 %06d]", size))
+		out, err := seal.Seal(context.Background(), doc, seal.Options{
+			Signer: fx.PKI.Seal.Key, Chain: []*x509.Certificate{fx.PKI.Seal.Cert}, TSAURL: srv.URL, At: fx.Now,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	final := sealWith(0)
+	final = sealWith(len(final) - 200)
+	if !bytes.Contains(final, []byte(fmt.Sprintf("/ByteRange [0 100 200 %06d]", len(final)-200))) {
+		t.Fatal("fake ByteRange does not cover the end of the file")
+	}
+	r := verify.PDF(final, trust(fx))
+	if got := r.Get(verify.CheckSeal).Status; got != verify.Passed {
+		t.Fatalf("seal: %s (%s)", got, r.Get(verify.CheckSeal).Reason)
 	}
 }

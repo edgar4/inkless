@@ -11,9 +11,11 @@ import (
 	"github.com/go-jose/go-jose/v4"
 )
 
-const (
-	KeyListFormat = "inkless-keys/1"
+// KeyListFormat is the value of KeyList.Format.
+const KeyListFormat = "inkless-keys/1"
 
+// Values of Key.Status.
+const (
 	KeyActive      = "active"
 	KeyRetired     = "retired"
 	KeyCompromised = "compromised"
@@ -27,16 +29,25 @@ type KeyList struct {
 	Keys     []Key     `json:"keys"`
 }
 
+// Key is one evidence signing key and its validity.
 type Key struct {
-	KID           string          `json:"kid"`
-	Alg           string          `json:"alg"`
-	PublicKey     jose.JSONWebKey `json:"jwk"`
-	NotBefore     time.Time       `json:"not_before"`
-	NotAfter      *time.Time      `json:"not_after,omitempty"`
-	Status        string          `json:"status"`
-	CompromisedAt *time.Time      `json:"compromised_at,omitempty"`
+	// KID is the key id carried in the evidence.jws header.
+	KID string `json:"kid"`
+	// Alg is the JWS algorithm; verifiers accept only "ES256".
+	Alg       string          `json:"alg"`
+	PublicKey jose.JSONWebKey `json:"jwk"`
+	// NotBefore and NotAfter bound when the key may sign; a nil NotAfter has
+	// no end.
+	NotBefore time.Time  `json:"not_before"`
+	NotAfter  *time.Time `json:"not_after,omitempty"`
+	// Status is one of KeyActive, KeyRetired or KeyCompromised.
+	Status string `json:"status"`
+	// CompromisedAt is when the key stopped being trustworthy; signatures
+	// from then on are rejected by ValidAt.
+	CompromisedAt *time.Time `json:"compromised_at,omitempty"`
 }
 
+// Find returns the key with the given id, or nil if there is none.
 func (kl *KeyList) Find(kid string) *Key {
 	for i := range kl.Keys {
 		if kl.Keys[i].KID == kid {
@@ -65,7 +76,7 @@ func (k *Key) ValidAt(t time.Time) error {
 func Thumbprint(pub crypto.PublicKey) (string, error) {
 	t, err := (&jose.JSONWebKey{Key: pub}).Thumbprint(crypto.SHA256)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("jwk thumbprint: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(t), nil
 }
@@ -76,7 +87,7 @@ func Thumbprint(pub crypto.PublicKey) (string, error) {
 func ParseKeyList(data []byte) (*KeyList, string, error) {
 	obj, err := jose.ParseSignedJSON(string(data), []jose.SignatureAlgorithm{jose.ES256})
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("parse key list: %w", err)
 	}
 	if len(obj.Signatures) != 1 {
 		return nil, "", errors.New("key list must have exactly one signature")
@@ -87,7 +98,7 @@ func ParseKeyList(data []byte) (*KeyList, string, error) {
 	}
 	payload, err := obj.Verify(jwk)
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("verify key list: %w", err)
 	}
 	tp, err := Thumbprint(jwk.Key)
 	if err != nil {
@@ -95,7 +106,7 @@ func ParseKeyList(data []byte) (*KeyList, string, error) {
 	}
 	var kl KeyList
 	if err := json.Unmarshal(payload, &kl); err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("decode key list: %w", err)
 	}
 	if kl.Format != KeyListFormat {
 		return nil, "", fmt.Errorf("unknown key list format %q", kl.Format)

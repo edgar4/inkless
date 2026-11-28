@@ -3,6 +3,7 @@ package verify
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -68,7 +69,7 @@ func checkPackage(files map[string][]byte, ev *evidence.Evidence) Check {
 	return check(CheckPackage, Passed, "manifest digests match for %d files", len(m.Files))
 }
 
-func checkTimestamp(files map[string][]byte, opts Options) (Check, *time.Time) {
+func checkTimestamp(files map[string][]byte, opts *Options) (Check, *time.Time) {
 	tsr, ok := files[evidence.FileTimestamp]
 	if !ok {
 		return check(CheckTimestamp, Failed, "%s missing", evidence.FileTimestamp), nil
@@ -81,7 +82,7 @@ func checkTimestamp(files map[string][]byte, opts Options) (Check, *time.Time) {
 	return c, &t
 }
 
-func checkEvidence(files map[string][]byte, ev *evidence.Evidence, evErr error, opts Options, tsTime *time.Time) Check {
+func checkEvidence(files map[string][]byte, ev *evidence.Evidence, evErr error, keys keyList, tsTime *time.Time) Check {
 	fail := func(f string, a ...any) Check { return check(CheckEvidence, Failed, f, a...) }
 	if evErr != nil {
 		return fail("%v", evErr)
@@ -105,11 +106,11 @@ func checkEvidence(files map[string][]byte, ev *evidence.Evidence, evErr error, 
 		return fail("%s: %v", evidence.FileJWS, err)
 	}
 	kid := obj.Signatures[0].Header.KeyID
-	kl, trusted, err := selectKeyList(files[evidence.FileKeyList], opts)
-	if err != nil {
-		return fail("%v", err)
+	if keys.err != nil {
+		return fail("%v", keys.err)
 	}
-	key := kl.Find(kid)
+	trusted := keys.trusted
+	key := keys.list.Find(kid)
 	if key == nil {
 		return fail("kid %q is not in the key list", kid)
 	}
@@ -138,10 +139,20 @@ func checkEvidence(files map[string][]byte, ev *evidence.Evidence, evErr error, 
 	}
 }
 
+var errNoKeyList = errors.New("no key list")
+
+// keyList is the key list a verification runs against.
+type keyList struct {
+	list *evidence.KeyList
+	// trusted reports whether a root is pinned and signed every list.
+	trusted bool
+	err     error
+}
+
 // selectKeyList returns the newest key list among the embedded one and those
 // supplied in opts. Every list must verify; when a root is pinned every list
-// must be signed by it.
-func selectKeyList(embedded []byte, opts Options) (*evidence.KeyList, bool, error) {
+// must be signed by it. err is errNoKeyList when there is none.
+func selectKeyList(embedded []byte, opts *Options) keyList {
 	var best *evidence.KeyList
 	for i, data := range append([][]byte{embedded}, opts.KeyLists...) {
 		name := "embedded key list"
@@ -153,19 +164,19 @@ func selectKeyList(embedded []byte, opts Options) (*evidence.KeyList, bool, erro
 		}
 		kl, tp, err := evidence.ParseKeyList(data)
 		if err != nil {
-			return nil, false, fmt.Errorf("%s: %v", name, err)
+			return keyList{err: fmt.Errorf("%s: %w", name, err)}
 		}
 		if opts.KeyListRoot != "" && tp != opts.KeyListRoot {
-			return nil, false, fmt.Errorf("%s is not signed by the pinned root", name)
+			return keyList{err: fmt.Errorf("%s is not signed by the pinned root", name)}
 		}
 		if best == nil || kl.IssuedAt.After(best.IssuedAt) {
 			best = kl
 		}
 	}
 	if best == nil {
-		return nil, false, fmt.Errorf("no key list")
+		return keyList{err: errNoKeyList}
 	}
-	return best, opts.KeyListRoot != "", nil
+	return keyList{list: best, trusted: opts.KeyListRoot != ""}
 }
 
 func checkDocument(files map[string][]byte, ev *evidence.Evidence) Check {

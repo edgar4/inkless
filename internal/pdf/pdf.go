@@ -11,28 +11,43 @@ import (
 	"github.com/edgar4/inkless/internal/seal"
 )
 
+// Errors returned by Inspect, one per rejection reason.
 var (
-	ErrTooLarge     = errors.New("pdf exceeds the size limit")
-	ErrMalformed    = errors.New("pdf is malformed")
-	ErrEncrypted    = errors.New("pdf is encrypted")
+	// ErrTooLarge means the file exceeds Limits.MaxBytes.
+	ErrTooLarge = errors.New("pdf exceeds the size limit")
+	// ErrMalformed means the input is not a parseable PDF.
+	ErrMalformed = errors.New("pdf is malformed")
+	// ErrEncrypted means the PDF has an Encrypt dictionary.
+	ErrEncrypted = errors.New("pdf is encrypted")
+	// ErrTooManyPages means the PDF has more than Limits.MaxPages pages.
 	ErrTooManyPages = errors.New("pdf exceeds the page limit")
-	ErrSigned       = errors.New("pdf already contains signatures")
-	ErrUnsealable   = errors.New("pdf structure is not supported for sealing")
+	// ErrSigned means the PDF already carries a signature or certification.
+	ErrSigned = errors.New("pdf already contains signatures")
+	// ErrUnsealable means the PDF structure cannot be sealed by this service.
+	ErrUnsealable = errors.New("pdf structure is not supported for sealing")
 )
 
+// Limits bounds the PDFs Inspect accepts.
 type Limits struct {
+	// MaxBytes is the largest accepted file size in bytes.
 	MaxBytes int64
+	// MaxPages is the largest accepted page count.
 	MaxPages int
 }
 
+// DefaultLimits allows 20 MiB and 200 pages.
 var DefaultLimits = Limits{MaxBytes: 20 << 20, MaxPages: 200}
 
-// Inspect validates b and returns its page count.
+// Inspect validates b against l and returns its page count. It returns one of
+// the Err values when b is rejected and never panics on malformed input.
 func Inspect(b []byte, l Limits) (pages int, err error) {
 	if int64(len(b)) > l.MaxBytes {
 		return 0, ErrTooLarge
 	}
 	if !bytes.HasPrefix(b, []byte("%PDF-")) {
+		return 0, ErrMalformed
+	}
+	if err = scan(b); err != nil {
 		return 0, ErrMalformed
 	}
 	defer func() {
@@ -51,7 +66,8 @@ func Inspect(b []byte, l Limits) (pages int, err error) {
 		return 0, ErrEncrypted
 	}
 	root := r.Trailer().Key("Root")
-	if !root.Key("Perms").IsNull() || hasSignature(root.Key("AcroForm").Key("Fields")) {
+	fields := root.Key("AcroForm").Key("Fields")
+	if !root.Key("Perms").IsNull() || hasSignature(&fields) {
 		return 0, ErrSigned
 	}
 	pages = r.NumPage()
@@ -67,7 +83,7 @@ func Inspect(b []byte, l Limits) (pages int, err error) {
 	return pages, nil
 }
 
-func hasSignature(fields dpdf.Value) bool {
+func hasSignature(fields *dpdf.Value) bool {
 	for i := 0; i < fields.Len(); i++ {
 		if f := fields.Index(i); f.Key("FT").Name() == "Sig" && !f.Key("V").IsNull() {
 			return true

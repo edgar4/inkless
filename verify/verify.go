@@ -8,55 +8,86 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/edgar4/inkless/evidence"
 )
 
+// Status is the outcome of a check or of a whole report.
 type Status string
 
+// Check outcomes. A check is Indeterminate when it could not be decided with
+// the configured trust anchors and inputs, for example because no root is
+// pinned or the evidence package is absent.
 const (
-	Passed        Status = "passed"
-	Failed        Status = "failed"
+	// Passed means the check succeeded.
+	Passed Status = "passed"
+	// Failed means the check found a defect or tampering.
+	Failed Status = "failed"
+	// Indeterminate means the check could neither pass nor fail.
 	Indeterminate Status = "indeterminate"
 )
 
+// Names of the checks in a Report.
 const (
-	CheckPackage     = "package"
-	CheckEvidence    = "evidence"
-	CheckDocument    = "document"
-	CheckSeal        = "seal"
+	// CheckPackage covers the manifest and the package's file set.
+	CheckPackage = "package"
+	// CheckEvidence covers the event hash chain and the evidence signature.
+	CheckEvidence = "evidence"
+	// CheckDocument covers the integrity of the original and final PDFs.
+	CheckDocument = "document"
+	// CheckSeal covers the PDF's cryptographic seal and its certificate.
+	CheckSeal = "seal"
+	// CheckAttribution covers the recorded consent and challenge per signer.
 	CheckAttribution = "attribution"
-	CheckTimestamp   = "timestamp"
+	// CheckTimestamp covers the RFC 3161 timestamp over the evidence
+	// signature.
+	CheckTimestamp = "timestamp"
 )
 
+// Check is the result of one verification step.
 type Check struct {
-	Name    string   `json:"name"`
-	Status  Status   `json:"status"`
-	Reason  string   `json:"reason"`
+	// Name is one of the Check* constants.
+	Name   string `json:"name"`
+	Status Status `json:"status"`
+	// Reason explains Status in one line.
+	Reason string `json:"reason"`
+	// Details holds per-item findings, such as one line per signer.
 	Details []string `json:"details,omitempty"`
 }
 
+// Report is the result of verifying one input.
 type Report struct {
-	Input  string  `json:"input"`
+	// Input is "package" or "pdf".
+	Input string `json:"input"`
+	// Result is Failed if any check failed, otherwise Indeterminate if any
+	// check was indeterminate, otherwise Passed.
 	Result Status  `json:"result"`
 	Checks []Check `json:"checks"`
 }
 
-// Options carries the verifier's trust configuration. A nil or empty anchor
-// makes the checks that need it indeterminate.
+// Options carries the verifier's trust configuration. A missing anchor makes
+// the checks that need it Indeterminate rather than Passed. Options are
+// read-only during verification.
 type Options struct {
 	// KeyListRoot is the pinned RFC 7638 thumbprint (base64url) of the
 	// key-list root key.
 	KeyListRoot string
 	// KeyLists are additional signed key lists, such as a newer keys.json
 	// that marks a key compromised. The newest valid list wins.
-	KeyLists  [][]byte
+	KeyLists [][]byte
+	// SealRoots are the trust anchors for the PDF seal certificate.
 	SealRoots *x509.CertPool
-	TSARoots  *x509.CertPool
-	Limits    evidence.Limits
+	// TSARoots are the trust anchors for timestamp authority certificates.
+	TSARoots *x509.CertPool
+	// Limits bounds package extraction; the zero value selects
+	// evidence.DefaultLimits.
+	Limits evidence.Limits
 }
 
+// Get returns the check with the given name, or the zero Check if there is
+// none.
 func (r *Report) Get(name string) Check {
 	for _, c := range r.Checks {
 		if c.Name == name {
@@ -66,6 +97,7 @@ func (r *Report) Get(name string) Check {
 	return Check{}
 }
 
+// Failed reports whether the overall result is Failed.
 func (r *Report) Failed() bool { return r.Result == Failed }
 
 func newReport(input string, checks ...Check) *Report {
@@ -85,8 +117,9 @@ func check(name string, s Status, format string, a ...any) Check {
 	return Check{Name: name, Status: s, Reason: fmt.Sprintf(format, a...)}
 }
 
-// Package verifies an evidence.zip.
-func Package(zipData []byte, opts Options) *Report {
+// Package verifies an evidence.zip. It never panics on malformed input; an
+// unreadable package yields a Failed package check and Indeterminate rest.
+func Package(zipData []byte, opts Options) *Report { //nolint:gocritic // hugeParam: exported signature is public API and used by other packages
 	limits := opts.Limits
 	if limits.MaxFiles == 0 {
 		limits = evidence.DefaultLimits
@@ -104,11 +137,12 @@ func Package(zipData []byte, opts Options) *Report {
 	}
 
 	ev, evErr := parseEvidence(files[evidence.FileEvidence])
-	ts, tsTime := checkTimestamp(files, opts)
-	seal, _ := checkSeal(files[evidence.FileFinal], opts, pemCerts(files[evidence.FileSealChain]))
+	ts, tsTime := checkTimestamp(files, &opts)
+	keys := selectKeyList(files[evidence.FileKeyList], &opts)
+	seal, _ := checkSeal(files[evidence.FileFinal], &opts, pemCerts(files[evidence.FileSealChain]), keys)
 	return newReport("package",
 		checkPackage(files, ev),
-		checkEvidence(files, ev, evErr, opts, tsTime),
+		checkEvidence(files, ev, evErr, keys, tsTime),
 		checkDocument(files, ev),
 		seal,
 		checkAttribution(ev),
@@ -116,9 +150,13 @@ func Package(zipData []byte, opts Options) *Report {
 }
 
 // PDF verifies a sealed PDF on its own. Without the evidence package,
-// attribution and the evidence timestamp are indeterminate.
-func PDF(pdf []byte, opts Options) *Report {
-	seal, integrity := checkSeal(pdf, opts, nil)
+// attribution and the evidence timestamp are indeterminate. The seal key is
+// bound to a key list only if opts.KeyLists supplies one; otherwise the seal
+// reason says the binding was not checked, and a seal key marked compromised
+// would go unnoticed. It never panics
+// on malformed input.
+func PDF(pdf []byte, opts Options) *Report { //nolint:gocritic // hugeParam: exported signature is public API and used by other packages
+	seal, integrity := checkSeal(pdf, &opts, nil, selectKeyList(nil, &opts))
 	why := "no evidence package"
 	return newReport("pdf",
 		check(CheckPackage, Indeterminate, "%s", why),
@@ -143,19 +181,21 @@ func pemCerts(b []byte) []*x509.Certificate {
 	}
 }
 
-// WriteText writes a human-readable report.
+// WriteText writes a human-readable report to w.
 func (r *Report) WriteText(w io.Writer) error {
-	if _, err := fmt.Fprintf(w, "Inkless verification (%s)\n", r.Input); err != nil {
-		return err
-	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Inkless verification (%s)\n", r.Input)
 	for _, c := range r.Checks {
-		fmt.Fprintf(w, "  %-12s %-14s %s\n", c.Name, c.Status, c.Reason)
+		fmt.Fprintf(&b, "  %-12s %-14s %s\n", c.Name, c.Status, c.Reason)
 		for _, d := range c.Details {
-			fmt.Fprintf(w, "  %-12s %-14s - %s\n", "", "", d)
+			fmt.Fprintf(&b, "  %-12s %-14s - %s\n", "", "", d)
 		}
 	}
-	_, err := fmt.Fprintf(w, "Result: %s\n", r.Result)
-	return err
+	fmt.Fprintf(&b, "Result: %s\n", r.Result)
+	if _, err := io.WriteString(w, b.String()); err != nil {
+		return fmt.Errorf("write report: %w", err)
+	}
+	return nil
 }
 
 func fmtTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }

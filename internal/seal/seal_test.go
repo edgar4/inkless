@@ -26,10 +26,10 @@ import (
 	"github.com/edgar4/inkless/internal/seal"
 )
 
-// TestSealSpike is the I0 spike: seal a synthetic PDF with a timestamped CMS
-// signature and validate it with pdfsign's verifier (and poppler's pdfsig
-// when installed) as independent checks.
-func TestSealSpike(t *testing.T) {
+// TestSeal seals a synthetic PDF with a timestamped CMS signature and checks
+// it with pdfsign's verifier, and with qpdf and pdfsig when
+// INKLESS_EXTERNAL_VALIDATORS=1, as independent checks.
+func TestSeal(t *testing.T) {
 	now := time.Now()
 	pki, err := devpki.New(now)
 	if err != nil {
@@ -58,45 +58,26 @@ func TestSealSpike(t *testing.T) {
 		t.Fatalf("want 2 pages, err=%v", err)
 	}
 	assertPAdESBT(t, final)
-	if _, err := exec.LookPath("qpdf"); err == nil {
+	if externalValidators(t) {
 		path := filepath.Join(t.TempDir(), "check.pdf")
-		if err := os.WriteFile(path, final, 0o600); err != nil {
-			t.Fatal(err)
+		if werr := os.WriteFile(path, final, 0o600); werr != nil {
+			t.Fatal(werr)
 		}
-		if out, err := exec.Command("qpdf", "--check", path).CombinedOutput(); err != nil {
-			t.Fatalf("qpdf: %v\n%s", err, out)
+		if out, qerr := exec.Command("qpdf", "--check", path).CombinedOutput(); qerr != nil {
+			t.Fatalf("qpdf: %v\n%s", qerr, out)
 		}
 	}
 
-	roots := x509.NewCertPool()
-	roots.AddCert(pki.SealRoot.Cert)
-	roots.AddCert(pki.TSARoot.Cert)
-	opts := verify.DefaultVerifyOptions()
-	opts.TrustedRoots = roots
-	opts.SkipRevocationCheck = true
-	resp, err := verify.VerifyWithOptions(bytes.NewReader(final), int64(len(final)), opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(resp.Signers) != 1 {
-		t.Fatalf("want 1 signature, got %d", len(resp.Signers))
-	}
-	s := resp.Signers[0]
-	if !s.ValidSignature || !s.TrustedIssuer {
-		t.Fatalf("signature valid=%v trusted=%v errors=%v", s.ValidSignature, s.TrustedIssuer, s.ValidationErrors)
-	}
-	if s.TimestampStatus != "valid" || !s.TimestampTrusted {
-		t.Fatalf("timestamp status=%q trusted=%v warnings=%v", s.TimestampStatus, s.TimestampTrusted, s.Warnings)
-	}
+	verifyFinal(t, final, pki)
 
-	if _, err := exec.LookPath("pdfsig"); err == nil {
+	if externalValidators(t) {
 		path := filepath.Join(t.TempDir(), "final.pdf")
-		if err := os.WriteFile(path, final, 0o600); err != nil {
-			t.Fatal(err)
+		if werr := os.WriteFile(path, final, 0o600); werr != nil {
+			t.Fatal(werr)
 		}
-		out, err := exec.Command("pdfsig", "-nocert", path).CombinedOutput()
-		if err != nil || !strings.Contains(string(out), "Signature is Valid") {
-			t.Fatalf("pdfsig: %v\n%s", err, out)
+		out, perr := exec.Command("pdfsig", "-nocert", path).CombinedOutput()
+		if perr != nil || !strings.Contains(string(out), "Signature is Valid") {
+			t.Fatalf("pdfsig: %v\n%s", perr, out)
 		}
 		t.Logf("pdfsig:\n%s", out)
 	}
@@ -116,10 +97,19 @@ func assertPAdESBT(t *testing.T, final []byte) {
 		t.Fatalf("byte range %v does not cover the whole file", br)
 	}
 	hole := final[br[1]:br[2]]
-	der, err := hex.DecodeString(strings.TrimRight(string(hole[1:len(hole)-1]), "0"))
+	padded, err := hex.DecodeString(string(hole[1 : len(hole)-1]))
 	if err != nil {
 		t.Fatal(err)
 	}
+	var cms asn1.RawValue
+	rest, err := asn1.Unmarshal(padded, &cms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bytes.Trim(rest, "\x00")) != 0 {
+		t.Fatal("signature padding is not zero")
+	}
+	der := cms.FullBytes
 	p7, err := pkcs7.Parse(der)
 	if err != nil {
 		t.Fatal(err)
@@ -140,4 +130,107 @@ func assertPAdESBT(t *testing.T, final []byte) {
 	if !bytes.Contains(final, []byte("/M (D:")) {
 		t.Fatal("signature dictionary lacks /M")
 	}
+}
+
+func externalValidators(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv("INKLESS_EXTERNAL_VALIDATORS") != "1" {
+		return false
+	}
+	for _, tool := range []string{"qpdf", "pdfsig"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Logf("%s not installed", tool)
+			return false
+		}
+	}
+	return true
+}
+
+func verifyFinal(t *testing.T, final []byte, pki *devpki.Set) {
+	t.Helper()
+	roots := x509.NewCertPool()
+	roots.AddCert(pki.SealRoot.Cert)
+	roots.AddCert(pki.TSARoot.Cert)
+	opts := verify.DefaultVerifyOptions() //nolint:staticcheck // the fluent replacement needs golang.org/x/image in go.mod
+	opts.TrustedRoots = roots
+	opts.SkipRevocationCheck = true
+	resp, err := verify.VerifyWithOptions(bytes.NewReader(final), int64(len(final)), opts) //nolint:staticcheck // see above
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Signers) != 1 {
+		t.Fatalf("want 1 signature, got %d", len(resp.Signers))
+	}
+	s := resp.Signers[0]
+	if !s.ValidSignature || !s.TrustedIssuer {
+		t.Fatalf("signature valid=%v trusted=%v errors=%v", s.ValidSignature, s.TrustedIssuer, s.ValidationErrors)
+	}
+	if s.TimestampStatus != "valid" || !s.TimestampTrusted {
+		t.Fatalf("timestamp status=%q trusted=%v warnings=%v", s.TimestampStatus, s.TimestampTrusted, s.Warnings)
+	}
+}
+
+// TestSealRepeated seals with fresh keys many times so that signature and
+// timestamp sizes vary, including DER ending in zero bytes.
+func TestSealRepeated(t *testing.T) {
+	original := fixture.SyntheticPDF("Synthetic agreement for testing.")
+	for i := range 200 {
+		now := time.Now()
+		pki, err := devpki.New(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(devpki.TSAHandler(pki.TSA, time.Now))
+		final, err := seal.Seal(context.Background(), original, seal.Options{
+			Signer: pki.Seal.Key, Chain: []*x509.Certificate{pki.Seal.Cert}, TSAURL: srv.URL, At: now,
+			Summary: []string{"Signing summary", "Synthetic line " + strconv.Itoa(i)},
+		})
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertPAdESBT(t, final)
+		verifyFinal(t, final, pki)
+	}
+}
+
+func TestSummaryPaginates(t *testing.T) {
+	pki, err := devpki.New(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(devpki.TSAHandler(pki.TSA, time.Now))
+	defer srv.Close()
+	lines := []string{"Signing summary"}
+	for i := range 150 {
+		lines = append(lines, "Signer "+strconv.Itoa(i)+" "+strings.Repeat("synthetic detail ", 12))
+	}
+	original := fixture.SyntheticPDF("Synthetic agreement for testing.")
+	final, err := seal.Seal(context.Background(), original, seal.Options{
+		Signer: pki.Seal.Key, Chain: []*x509.Certificate{pki.Seal.Cert}, TSAURL: srv.URL, At: time.Now(), Summary: lines,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rdr, err := pdf.NewReader(bytes.NewReader(final), int64(len(final)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rdr.NumPage() < 4 {
+		t.Fatalf("want the summary on several pages, got %d pages in total", rdr.NumPage())
+	}
+	var text strings.Builder
+	for i := 2; i <= rdr.NumPage(); i++ {
+		for _, tx := range rdr.Page(i).Content().Text {
+			text.WriteString(tx.S)
+		}
+	}
+	if !strings.Contains(text.String(), "149") {
+		t.Fatalf("last line missing from the summary (%d pages, tail %q)", rdr.NumPage(), text.String()[max(0, text.Len()-80):])
+	}
+	if strings.Contains(text.String(), "...") {
+		t.Fatal("summary was truncated")
+	}
+	assertPAdESBT(t, final)
+	verifyFinal(t, final, pki)
 }

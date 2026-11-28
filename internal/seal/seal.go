@@ -12,8 +12,8 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/hex"
 	"errors"
+	"fmt"
 	"math/big"
 	"sync"
 	"time"
@@ -22,26 +22,32 @@ import (
 	"github.com/digitorus/pdfsign/sign"
 )
 
+// Reason is the signature reason recorded in every seal.
 const Reason = "Sealed by Inkless: this file and its evidence were issued unchanged. Signer actions are recorded in the evidence package."
 
+// Options configures Seal.
 type Options struct {
+	// Signer holds the private key of Chain[0]; it signs once per seal.
 	Signer crypto.Signer
 	// Chain is the seal certificate followed by its intermediates.
-	Chain  []*x509.Certificate
+	Chain []*x509.Certificate
+	// TSAURL is the RFC 3161 endpoint that timestamps the signature.
 	TSAURL string
-	At     time.Time
+	// At is the signing time recorded in the signature dictionary.
+	At time.Time
 	// Summary, if set, is added as a final page; the first line is its title.
 	Summary []string
 }
 
 // Seal returns original followed by an incremental update carrying the
 // summary page and the seal, so the first len(original) bytes of the result
-// equal original.
-func Seal(ctx context.Context, original []byte, o Options) ([]byte, error) {
+// equal original. original must have passed pdf.Inspect, whose byte-level
+// scan guards the PDF parser against hostile structure.
+func Seal(ctx context.Context, original []byte, o Options) ([]byte, error) { //nolint:gocritic // exported API; callers pass Options by value
 	if len(o.Chain) == 0 || o.Signer == nil || o.TSAURL == "" {
 		return nil, errors.New("seal: signer, chain and TSA URL are required")
 	}
-	return apply(ctx, original, o)
+	return apply(ctx, original, &o)
 }
 
 // Check reports whether original can be sealed with a summary page, using a
@@ -56,14 +62,14 @@ func Check(original []byte) (err error) {
 	if err != nil {
 		return err
 	}
-	_, err = apply(context.Background(), original, Options{Signer: k, Chain: []*x509.Certificate{c}, At: time.Now(), Summary: []string{"check"}})
+	_, err = apply(context.Background(), original, &Options{Signer: k, Chain: []*x509.Certificate{c}, At: time.Now(), Summary: []string{"check"}})
 	return err
 }
 
-func apply(ctx context.Context, original []byte, o Options) ([]byte, error) {
+func apply(ctx context.Context, original []byte, o *Options) ([]byte, error) {
 	rdr, err := pdf.NewReader(bytes.NewReader(original), int64(len(original)))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("seal: read pdf: %w", err)
 	}
 	data := sign.SignData{
 		Signature: sign.SignDataSignature{
@@ -84,7 +90,7 @@ func apply(ctx context.Context, original []byte, o Options) ([]byte, error) {
 	summary := summaryPage(o.Summary)
 	data.PreSignCallback = func(c *sign.SignContext) error {
 		if o.TSAURL != "" {
-			c.SignatureMaxLength += uint32(hex.EncodedLen(tsaTokenBudget))
+			c.SignatureMaxLength += tsaHexBudget
 		}
 		if len(o.Summary) == 0 {
 			return nil
@@ -92,8 +98,8 @@ func apply(ctx context.Context, original []byte, o Options) ([]byte, error) {
 		return summary(c)
 	}
 	var out bytes.Buffer
-	if err := sign.SignWithData(bytes.NewReader(original), &out, rdr, int64(len(original)), data); err != nil {
-		return nil, err
+	if err = sign.SignWithData(bytes.NewReader(original), &out, rdr, int64(len(original)), data); err != nil {
+		return nil, fmt.Errorf("seal: sign pdf: %w", err)
 	}
 	return cades(ctx, out.Bytes(), o)
 }
@@ -109,7 +115,7 @@ func throwaway() (crypto.Signer, *x509.Certificate, error) {
 	twOnce.Do(func() {
 		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
-			twErr = err
+			twErr = fmt.Errorf("seal: generate check key: %w", err)
 			return
 		}
 		tmpl := &x509.Certificate{
@@ -118,11 +124,15 @@ func throwaway() (crypto.Signer, *x509.Certificate, error) {
 		}
 		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, k.Public(), k)
 		if err != nil {
-			twErr = err
+			twErr = fmt.Errorf("seal: create check certificate: %w", err)
 			return
 		}
-		twKey = k
-		twCert, twErr = x509.ParseCertificate(der)
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			twErr = fmt.Errorf("seal: parse check certificate: %w", err)
+			return
+		}
+		twKey, twCert = k, cert
 	})
 	return twKey, twCert, twErr
 }

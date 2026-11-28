@@ -27,14 +27,14 @@ func main() {
 func run(dir string) error {
 	pki, err := devpki.New(time.Now())
 	if err != nil {
-		return err
+		return fmt.Errorf("create pki: %w", err)
 	}
 	fx, err := fixture.Build(context.Background(), pki, fixture.Faults{})
 	if err != nil {
-		return err
+		return fmt.Errorf("build fixture: %w", err)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+	if err = os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // fixture output is public synthetic data
+		return fmt.Errorf("create output directory: %w", err)
 	}
 	files := map[string][]byte{
 		"evidence.zip": fx.Zip,
@@ -44,8 +44,8 @@ func run(dir string) error {
 		"tsa-ca.pem":   pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pki.TSARoot.Cert.Raw}),
 	}
 	for name, b := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
-			return err
+		if werr := os.WriteFile(filepath.Join(dir, name), b, 0o644); werr != nil { //nolint:gosec // fixture output is public synthetic data
+			return fmt.Errorf("write %s: %w", name, werr)
 		}
 	}
 	fmt.Printf("wrote %s\nverify with:\n  inkless verify -root %s -seal-ca %s -tsa-ca %s %s\n",

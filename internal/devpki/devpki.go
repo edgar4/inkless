@@ -25,17 +25,27 @@ var (
 	devTSAPolicy       = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 32473, 1}
 )
 
+// Cert is a certificate with its private key.
 type Cert struct {
+	// Cert is the parsed certificate.
 	Cert *x509.Certificate
-	Key  crypto.Signer
+	// Key is the private key matching Cert.
+	Key crypto.Signer
 }
 
+// Set is a complete development PKI.
 type Set struct {
-	SealRoot    Cert
-	Seal        Cert
-	TSARoot     Cert
-	TSA         Cert
+	// SealRoot is the CA that issued Seal.
+	SealRoot Cert
+	// Seal is the document-sealing certificate.
+	Seal Cert
+	// TSARoot is the CA that issued TSA.
+	TSARoot Cert
+	// TSA is the timestamp authority certificate.
+	TSA Cert
+	// KeyListRoot signs key lists; verifiers pin its thumbprint.
 	KeyListRoot *ecdsa.PrivateKey
+	// EvidenceKey signs evidence. It is the same key as Seal.Key, as in production.
 	EvidenceKey *ecdsa.PrivateKey
 }
 
@@ -49,7 +59,7 @@ func New(now time.Time) (*Set, error) {
 	if s.SealRoot, err = newCA("Inkless Dev Seal Root (synthetic)", nb, na); err != nil {
 		return nil, err
 	}
-	sealKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	sealKey, err := newKey()
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +76,7 @@ func New(now time.Time) (*Set, error) {
 	if s.TSARoot, err = newCA("Inkless Dev TSA Root (synthetic)", nb, na); err != nil {
 		return nil, err
 	}
-	tsaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tsaKey, err := newKey()
 	if err != nil {
 		return nil, err
 	}
@@ -80,17 +90,23 @@ func New(now time.Time) (*Set, error) {
 		return nil, err
 	}
 
-	if s.KeyListRoot, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
+	if s.KeyListRoot, err = newKey(); err != nil {
 		return nil, err
 	}
-	if s.EvidenceKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
-		return nil, err
-	}
+	s.EvidenceKey = sealKey
 	return &s, nil
 }
 
-func newCA(cn string, nb, na time.Time) (Cert, error) {
+func newKey() (*ecdsa.PrivateKey, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("devpki: generate key: %w", err)
+	}
+	return key, nil
+}
+
+func newCA(cn string, nb, na time.Time) (Cert, error) {
+	key, err := newKey()
 	if err != nil {
 		return Cert{}, err
 	}
@@ -103,22 +119,24 @@ func newCA(cn string, nb, na time.Time) (Cert, error) {
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
-	if err != nil {
-		return Cert{}, err
-	}
-	c, err := x509.ParseCertificate(der)
-	return Cert{Cert: c, Key: key}, err
+	return create(tmpl, tmpl, key, key)
 }
 
 func issue(ca Cert, key crypto.Signer, tmpl *x509.Certificate) (Cert, error) {
 	tmpl.SerialNumber = serial()
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Cert, key.Public(), ca.Key)
+	return create(tmpl, ca.Cert, key, ca.Key)
+}
+
+func create(tmpl, parent *x509.Certificate, key, signer crypto.Signer) (Cert, error) {
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, key.Public(), signer)
 	if err != nil {
-		return Cert{}, err
+		return Cert{}, fmt.Errorf("devpki: create certificate: %w", err)
 	}
 	c, err := x509.ParseCertificate(der)
-	return Cert{Cert: c, Key: key}, err
+	if err != nil {
+		return Cert{}, fmt.Errorf("devpki: parse certificate: %w", err)
+	}
+	return Cert{Cert: c, Key: key}, nil
 }
 
 func serial() *big.Int {

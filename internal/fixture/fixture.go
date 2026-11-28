@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"time"
 
@@ -24,8 +25,10 @@ import (
 	"github.com/edgar4/inkless/internal/tsa"
 )
 
+// EvidenceKID is the key ID of the evidence signing key in fixture key lists.
 const EvidenceKID = "dev-evidence-1"
 
+// Faults selects at most one defect to inject into a built package.
 type Faults struct {
 	// BreakChain alters one event's prev_hash after linking, then signs and
 	// timestamps normally.
@@ -38,13 +41,18 @@ type Faults struct {
 	MissingSignature bool
 }
 
+// Fixture is a built evidence package and what a verifier needs to check it.
 type Fixture struct {
+	// Zip is the evidence package; Original and Final are the PDF before and after sealing.
 	Zip, Original, Final []byte
 	// RootThumbprint is the key-list root a verifier pins.
-	RootThumbprint      string
+	RootThumbprint string
+	// SealRoots and TSARoots hold the trust anchors for the seal and timestamp chains.
 	SealRoots, TSARoots *x509.CertPool
-	PKI                 *devpki.Set
-	Now                 time.Time
+	// PKI is the key material the package was built with.
+	PKI *devpki.Set
+	// Now is the build time.
+	Now time.Time
 }
 
 // Build creates a package for a sequential two-signer request.
@@ -90,8 +98,8 @@ func Build(ctx context.Context, pki *devpki.Set, f Faults) (*Fixture, error) {
 	if f.MissingSignature {
 		ev.Events = dropSigned(ev.Events, "signer-2")
 	}
-	if err := pack.Link(ev.Events); err != nil {
-		return nil, err
+	if linkErr := pack.Link(ev.Events); linkErr != nil {
+		return nil, linkErr
 	}
 	if f.BreakChain {
 		ev.Events[2].PrevHash = ev.Events[0].Hash
@@ -112,7 +120,7 @@ func Build(ctx context.Context, pki *devpki.Set, f Faults) (*Fixture, error) {
 	}
 	if f.WrongKey {
 		if in.Signer, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("generate wrong key: %w", err)
 		}
 	}
 	if f.BadTimestamp {
@@ -144,7 +152,7 @@ func Evidence(now time.Time, original, final []byte, pages int) *evidence.Eviden
 		{Ref: "signer-1", Name: "Signer One", Email: "signer1@example.com", Order: 1},
 		{Ref: "signer-2", Name: "Signer Two", Email: "signer2@example.com", Order: 2},
 	}
-	at := func(min int) time.Time { return now.Add(time.Duration(min-30) * time.Minute) }
+	at := func(minute int) time.Time { return now.Add(time.Duration(minute-30) * time.Minute) }
 	ev := &evidence.Evidence{
 		Format:      evidence.Format,
 		CreatedAt:   now,
@@ -203,7 +211,7 @@ func dropSigned(events []evidence.Event, ref string) []evidence.Event {
 func pageCount(b []byte) (int, error) {
 	r, err := pdf.NewReader(bytes.NewReader(b), int64(len(b)))
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("read pdf: %w", err)
 	}
 	return r.NumPage(), nil
 }
