@@ -1,21 +1,30 @@
 GO ?= go
-GOLANGCI_LINT := $(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
-GOVULNCHECK := $(GO) run golang.org/x/vuln/cmd/govulncheck@v1.9.0
-COVER_MIN := 0
+TOOL := $(GO) tool -modfile=tools/go.mod
+GOLANGCI_LINT := $(TOOL) golangci-lint
+GOVULNCHECK := $(TOOL) govulncheck
+TRIVY := docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v $(CURDIR)/tmp/trivy:/root/.cache -e TMPDIR=/root/.cache/tmp aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
+IMAGE ?= inkless:dev
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS := -s -w -buildid= -X main.version=$(VERSION)
+COVER_MIN := 74
+DB_UP ?= docker compose --profile test up -d --wait postgres mysql
 TEST_POSTGRES_URL ?= postgres://postgres@127.0.0.1:15432/postgres?sslmode=disable
 TEST_MYSQL_URL ?= mysql://root@127.0.0.1:13306/
 
 .DEFAULT_GOAL := help
-.PHONY: help build fmt vet lint test test-race test-db e2e cover vuln tidy-check fixtures run ci
+.PHONY: help build fmt fmt-check vet lint test test-race test-db e2e cover vuln tidy-check fixtures run docker-build docker-run docker-scan ci
 
 help: ## List targets
-	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-11s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-13s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 build: ## Build bin/inkless
-	$(GO) build -trimpath -o bin/inkless ./cmd/inkless
+	$(GO) build -trimpath -ldflags="$(LDFLAGS)" -o bin/inkless ./cmd/inkless
 
 fmt: ## Format code (gofumpt, goimports)
 	$(GOLANGCI_LINT) fmt
+
+fmt-check: ## Fail if gofumpt or goimports would change any file
+	$(GOLANGCI_LINT) fmt --diff
 
 vet: ## Run go vet
 	$(GO) vet ./...
@@ -30,7 +39,7 @@ test-race: ## Run tests with the race detector on SQLite
 	$(GO) test -race ./...
 
 test-db: ## Run tests on SQLite, PostgreSQL and MySQL (starts them with docker compose)
-	docker compose --profile test up -d --wait postgres mysql
+	$(DB_UP)
 	INKLESS_TEST_POSTGRES_URL='$(TEST_POSTGRES_URL)' INKLESS_TEST_MYSQL_URL='$(TEST_MYSQL_URL)' $(GO) test -race ./...
 
 e2e: ## Run the end-to-end example
@@ -43,8 +52,9 @@ cover: ## Run tests with coverage and fail below COVER_MIN percent
 vuln: ## Check dependencies for known vulnerabilities
 	$(GOVULNCHECK) ./...
 
-tidy-check: ## Fail if go mod tidy would change go.mod or go.sum
+tidy-check: ## Fail if go mod tidy would change go.mod/go.sum or tools/go.mod
 	$(GO) mod tidy -diff
+	cd tools && $(GO) mod tidy -diff
 
 fixtures: ## Write a fresh synthetic fixture to tmp/fixture
 	$(GO) run ./cmd/inkless-fixture -out tmp/fixture
@@ -52,4 +62,14 @@ fixtures: ## Write a fresh synthetic fixture to tmp/fixture
 run: ## Run inkless serve in development mode
 	$(GO) run ./cmd/inkless serve
 
-ci: tidy-check vet lint test-race cover vuln build ## Run every check CI runs except test-db
+docker-build: ## Build the container image as $(IMAGE)
+	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE) .
+
+docker-run: ## Run the image with docker compose (development mode, SQLite)
+	docker compose up --build
+
+docker-scan: docker-build ## Fail on HIGH or CRITICAL vulnerabilities in the image
+	mkdir -p tmp/trivy/tmp
+	$(TRIVY) image --exit-code 1 --severity HIGH,CRITICAL --no-progress $(IMAGE)
+
+ci: tidy-check fmt-check vet lint test-race cover vuln build docker-scan ## Run every check CI runs except test-db

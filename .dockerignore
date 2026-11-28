@@ -1,5 +1,11 @@
-HANDOFF.md
-.git
-*.key
-/dist/
-/tmp/
+*
+!go.mod
+!go.sum
+!cmd/
+!client/
+!evidence/
+!internal/
+!storage/
+!verify/
+**/*_test.go
+**/testdata/

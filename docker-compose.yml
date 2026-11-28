@@ -1,38 +1,61 @@
-# Local development: SQLite in a volume, synthetic keys, a built-in test
-# TSA, and signing codes written to the log instead of emailed.
+# Development with no configuration: SQLite in a volume, synthetic keys, a
+# built-in test TSA, and signing codes written to the log.
 #
 #   docker compose up
 #
-# The test profile starts PostgreSQL and MySQL for the storage tests:
-#
-#   docker compose --profile test up -d postgres mysql
-#   INKLESS_TEST_POSTGRES_URL='postgres://postgres@127.0.0.1:15432/postgres?sslmode=disable' \
-#   INKLESS_TEST_MYSQL_URL='mysql://root@127.0.0.1:13306/' go test ./...
+# Optional profiles:
+#   mail      Mailpit at http://localhost:8025; run with
+#             INKLESS_SMTP_URL=smtp://mailpit:1025 docker compose --profile mail up
+#   postgres  run with INKLESS_DATABASE_URL='postgres://postgres@postgres:5432/postgres?sslmode=disable'
+#   mysql     run with INKLESS_DATABASE_URL='mysql://root@mysql:3306/inkless'
+#   test      PostgreSQL and MySQL on 127.0.0.1 for `make test-db`
 services:
   inkless:
     build: .
+    image: inkless:dev
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     environment:
       INKLESS_PUBLIC_URL: http://localhost:${INKLESS_PORT:-8080}
+      INKLESS_DATABASE_URL: ${INKLESS_DATABASE_URL:-}
+      INKLESS_SMTP_URL: ${INKLESS_SMTP_URL:-}
     ports:
-      - "${INKLESS_PORT:-8080}:8080"
+      - "127.0.0.1:${INKLESS_PORT:-8080}:8080"
     volumes:
       - data:/data
 
+  mailpit:
+    profiles: [mail]
+    image: axllent/mailpit:v1.33.0@sha256:9b3a463be15354c0f0eba91697d80e3e0d8a5623ef0e627cacc836bc17fd5231
+    ports:
+      - "127.0.0.1:8025:8025"
+
   postgres:
-    profiles: [test]
-    image: postgres:17
+    profiles: [postgres, test]
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     environment:
       POSTGRES_HOST_AUTH_METHOD: trust
     ports:
       - "127.0.0.1:15432:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      retries: 30
 
   mysql:
-    profiles: [test]
-    image: mysql:8.4
+    profiles: [mysql, test]
+    image: mysql:8.4@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00
     environment:
       MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+      MYSQL_DATABASE: inkless
     ports:
       - "127.0.0.1:13306:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 2s
+      retries: 60
 
 volumes:
   data:
