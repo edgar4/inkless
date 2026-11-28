@@ -5,3 +5,5 @@ HANDOFF.md
 /tmp/
 inkless.db
 inkless.db-*
+/bin/
+coverage.out

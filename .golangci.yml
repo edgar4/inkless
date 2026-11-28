@@ -1,0 +1,67 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - contextcheck
+    - errorlint
+    - exhaustive
+    - gocritic
+    - gosec
+    - misspell
+    - nilerr
+    - revive
+    - rowserrcheck
+    - sqlclosecheck
+    - unparam
+    - wrapcheck
+  settings:
+    govet:
+      enable-all: true
+      disable:
+        # Reordering fields for padding would trade readability for bytes.
+        - fieldalignment
+    gocritic:
+      enabled-tags: [diagnostic, style, performance]
+    exhaustive:
+      default-signifies-exhaustive: true
+    misspell:
+      locale: US
+    revive:
+      rules:
+        - name: exported
+        - name: package-comments
+        - name: var-naming
+        - name: receiver-naming
+        - name: error-naming
+        - name: error-strings
+        - name: error-return
+        - name: errorf
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: indent-error-flow
+        - name: unused-parameter
+        - name: unreachable-code
+        - name: redefines-builtin-id
+        - name: superfluous-else
+        - name: time-naming
+        - name: increment-decrement
+        - name: range
+        - name: dot-imports
+        - name: blank-imports
+    wrapcheck:
+      ignore-package-globs:
+        - github.com/edgar4/inkless/*
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [wrapcheck, gosec]
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes: [github.com/edgar4/inkless]
