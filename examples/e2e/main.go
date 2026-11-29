@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/edgar4/inkless/client"
 	"github.com/edgar4/inkless/internal/devpki"
 	"github.com/edgar4/inkless/internal/fixture"
+	"github.com/edgar4/inkless/internal/mail"
 	"github.com/edgar4/inkless/internal/service"
 	"github.com/edgar4/inkless/internal/signer"
 	"github.com/edgar4/inkless/internal/testenv"
@@ -85,6 +87,15 @@ func run(ctx context.Context, driver, out string, logf func(string, ...any)) err
 		return err
 	}
 	defer env.Close()
+	if api := os.Getenv("INKLESS_TEST_MAILPIT_URL"); api != "" {
+		relay, perr := mail.ParseSMTP(os.Getenv("INKLESS_TEST_SMTP_URL"), "inkless@example.test")
+		if perr != nil {
+			return fmt.Errorf("INKLESS_TEST_SMTP_URL: %w", perr)
+		}
+		env.Mailer.UseMailpit(relay, api)
+		logf("mail goes through Mailpit at %s", api)
+	}
+	run := strconv.FormatInt(time.Now().UnixNano(), 36)
 
 	rc := &receiver{}
 	hooks := httptest.NewServer(rc)
@@ -106,8 +117,8 @@ func run(ctx context.Context, driver, out string, logf func(string, ...any)) err
 		return err
 	}
 	signers := []client.SignerInput{
-		{Ref: "landlord", Name: "Alex Example", Email: "alex@example.test", Order: 1},
-		{Ref: "tenant", Name: "Sam Sample", Email: "sam@example.test", Order: 2},
+		{Ref: "landlord", Name: "Alex Example", Email: "alex+" + run + "@example.test", Order: 1},
+		{Ref: "tenant", Name: "Sam Sample", Email: "sam+" + run + "@example.test", Order: 2},
 	}
 	req, err := c.CreateSigningRequest(ctx, client.CreateSigningRequest{
 		DocumentID: doc.ID, Signers: signers, Routing: "sequential",

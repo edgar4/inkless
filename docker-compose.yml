@@ -1,17 +1,16 @@
-# Development with no configuration: SQLite in a volume, synthetic keys, a
-# built-in test TSA, and signing codes written to the log.
+# Development with no configuration: SQLite and blobs in a volume, synthetic
+# keys, a built-in test TSA, and mail caught by Mailpit
+# (http://localhost:8025).
 #
 #   docker compose up
 #
 # Optional profiles:
-#   mail      Mailpit at http://localhost:8025; run with
-#             INKLESS_SMTP_URL=smtp://mailpit:1025 docker compose --profile mail up
 #   postgres  run with INKLESS_DATABASE_URL='postgres://postgres@postgres:5432/postgres?sslmode=disable'
 #   mysql     run with INKLESS_DATABASE_URL='mysql://root@mysql:3306/inkless'
 #   s3        MinIO on 127.0.0.1:19000 with the bucket inkless-test; run with
 #             INKLESS_BLOB_URL='s3://inkless-test?region=us-east-1&endpoint=http://minio:9000&path_style=true'
 #             AWS_ACCESS_KEY_ID=inkless-dev AWS_SECRET_ACCESS_KEY=inkless-dev-secret
-#   test      PostgreSQL, MySQL and MinIO on 127.0.0.1 for `make test-db`
+#   test      PostgreSQL, MySQL, MinIO and Mailpit on 127.0.0.1 for `make test-db`
 services:
   inkless:
     build: .
@@ -26,17 +25,24 @@ services:
       INKLESS_BLOB_URL: ${INKLESS_BLOB_URL:-}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
-      INKLESS_SMTP_URL: ${INKLESS_SMTP_URL:-}
+      INKLESS_SMTP_URL: ${INKLESS_SMTP_URL:-smtp://mailpit:1025}
+    depends_on:
+      mailpit:
+        condition: service_healthy
     ports:
       - "127.0.0.1:${INKLESS_PORT:-8080}:8080"
     volumes:
       - data:/data
 
   mailpit:
-    profiles: [mail]
     image: axllent/mailpit:v1.33.0@sha256:9b3a463be15354c0f0eba91697d80e3e0d8a5623ef0e627cacc836bc17fd5231
     ports:
       - "127.0.0.1:8025:8025"
+      - "127.0.0.1:1025:1025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 2s
+      retries: 30
 
   postgres:
     profiles: [postgres, test]

@@ -17,9 +17,9 @@ For operators running Inkless. This page covers configuration, built-in limits, 
 | `INKLESS_TSA_URL` | built-in test TSA | required: `https://` RFC 3161 TSA URL |
 | `INKLESS_TRUST_PROXY` | `false` | `true` behind a reverse proxy that appends to `X-Forwarded-For` (any `strconv.ParseBool` value; anything else is an error) |
 
-- **Development mode** applies when `INKLESS_KMS_KEY` is unset and the public URL host is `localhost`, `127.0.0.1`, `::1`, `*.localhost` or `*.test`. It uses synthetic keys generated on first start and stored in the database, a test TSA served at `/dev/tsa`, and a mailer that logs each code with a masked recipient. Webhooks may target loopback addresses. Any other public URL is production: `serve` refuses to start without the three production variables and an https URL.
+- **Development mode** applies when `INKLESS_KMS_KEY` is unset and the public URL host is `localhost`, `127.0.0.1`, `::1`, `*.localhost` or `*.test`. It uses synthetic keys generated on first start and stored in the database, a test TSA served at `/dev/tsa`, and, unless `INKLESS_SMTP_URL` is set, a mailer that logs each code with a masked recipient. Webhooks may target loopback addresses. Any other public URL is production: `serve` refuses to start without the three production variables and an https URL.
 - **AWS**: credentials and region come from the AWS SDK default chain (`AWS_REGION`, `AWS_PROFILE`, environment keys, or an instance or task role). The service needs `kms:Sign` and `kms:GetPublicKey` on its key.
-- **SMTP**: `smtp://` requires STARTTLS and `smtps://` uses implicit TLS (default ports 587 and 465), at TLS 1.2 or later. Plain text is allowed only to a loopback relay such as a local mail catcher, and credentials are never sent without TLS. Without `from=`, mail comes from `inkless@<public host>`.
+- **SMTP**: `smtp://` requires STARTTLS and `smtps://` uses implicit TLS (default ports 587 and 465), at TLS 1.2 or later. Plain text is allowed only to a loopback relay, or to any relay in development mode (for example Mailpit in docker compose). Credentials are never sent without TLS. Without `from=`, mail comes from `inkless@<public host>`.
 - **Secret**: the secret that hashes signing codes is generated on first start and stored in the database.
 - **CLI**: `inkless apps ...` and `inkless keys publish|trust` read `INKLESS_DATABASE_URL` and act on the same database. They do not touch documents, so they need no `INKLESS_BLOB_URL`.
 
@@ -80,17 +80,16 @@ docker run -d --read-only --tmpfs /tmp -v inkless-data:/data -p 8080:8080 \
   ghcr.io/edgar4/inkless:<version>
 ```
 
-`docker-compose.yml` runs the development stack with no configuration: SQLite in a volume, read-only root, all capabilities dropped, published on 127.0.0.1 only. Optional profiles:
+`docker-compose.yml` runs the development stack with no configuration: SQLite and blobs in a volume, read-only root, all capabilities dropped, published on 127.0.0.1 only. Mail goes to Mailpit, whose inbox is at http://localhost:8025 (SMTP on 127.0.0.1:1025). Optional profiles:
 
 | Profile | Adds | Use with |
 |---|---|---|
-| `mail` | Mailpit at http://localhost:8025 | `INKLESS_SMTP_URL=smtp://mailpit:1025` |
 | `postgres` | PostgreSQL 17 | `INKLESS_DATABASE_URL='postgres://postgres@postgres:5432/postgres?sslmode=disable'` |
 | `mysql` | MySQL 8.4 | `INKLESS_DATABASE_URL='mysql://root@mysql:3306/inkless'` |
 | `s3` | MinIO on 127.0.0.1:19000 with the bucket `inkless-test` | `INKLESS_BLOB_URL='s3://inkless-test?region=us-east-1&endpoint=http://minio:9000&path_style=true'`, `AWS_ACCESS_KEY_ID=inkless-dev`, `AWS_SECRET_ACCESS_KEY=inkless-dev-secret` |
-| `test` | PostgreSQL, MySQL and MinIO on 127.0.0.1 for `make test-db` | |
+| `test` | PostgreSQL, MySQL, MinIO and Mailpit on 127.0.0.1 for `make test-db`, where the end-to-end test reads signing codes through Mailpit's API | |
 
-For example: `INKLESS_SMTP_URL=smtp://mailpit:1025 docker compose --profile mail up`. `make docker-build`, `make docker-run` and `make docker-scan` (Trivy, failing on high or critical findings) wrap the image commands.
+For example: `INKLESS_DATABASE_URL='postgres://postgres@postgres:5432/postgres?sslmode=disable' docker compose --profile postgres up`. `make docker-build`, `make docker-run` and `make docker-scan` (Trivy, failing on high or critical findings) wrap the image commands.
 
 ## Storage
 

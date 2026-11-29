@@ -18,10 +18,14 @@ import (
 )
 
 // SMTP sends mail through one relay. Plain smtp:// requires STARTTLS and
-// smtps:// uses implicit TLS. Only a loopback relay, such as a development
-// mail catcher, may be used without TLS. Credentials are never sent without
-// TLS.
+// smtps:// uses implicit TLS. Only a loopback relay, or any relay when
+// AllowPlaintext is set, may be used without TLS. Credentials are never sent
+// without TLS.
 type SMTP struct {
+	// AllowPlaintext permits relays without TLS, such as a development mail
+	// catcher on another host. Development mode only.
+	AllowPlaintext bool
+
 	addr, host, from string
 	implicitTLS      bool
 	auth             smtp.Auth
@@ -97,7 +101,7 @@ func (m *SMTP) deliver(c *smtp.Client, msg Message) error {
 		}
 		secure = true
 	}
-	if !secure && !isLoopback(m.host) {
+	if !secure && !m.AllowPlaintext && !isLoopback(m.host) {
 		return errors.New("mail: relay does not offer STARTTLS; refusing to send without TLS")
 	}
 	if m.auth != nil {

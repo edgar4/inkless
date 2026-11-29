@@ -9,13 +9,14 @@ import (
 	"testing"
 )
 
-func TestSMTPSend(t *testing.T) {
+func fakeRelay(t *testing.T) (addr string, got <-chan string) {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = l.Close() }()
-	got := make(chan string, 1)
+	t.Cleanup(func() { _ = l.Close() })
+	msgs := make(chan string, 1)
 	go func() {
 		c, acceptErr := l.Accept()
 		if acceptErr != nil {
@@ -36,7 +37,7 @@ func TestSMTPSend(t *testing.T) {
 			case inData && line == ".\r\n":
 				inData = false
 				say("250 ok")
-				got <- data.String()
+				msgs <- data.String()
 			case inData:
 				data.WriteString(line)
 			case strings.HasPrefix(line, "EHLO"):
@@ -52,7 +53,12 @@ func TestSMTPSend(t *testing.T) {
 			}
 		}
 	}()
-	m, err := ParseSMTP("smtp://"+l.Addr().String()+"?from=inkless@example.test", "")
+	return l.Addr().String(), msgs
+}
+
+func TestSMTPSend(t *testing.T) {
+	addr, got := fakeRelay(t)
+	m, err := ParseSMTP("smtp://"+addr+"?from=inkless@example.test", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,6 +74,19 @@ func TestSMTPSend(t *testing.T) {
 	if _, err := ParseSMTP("http://x", ""); err == nil {
 		t.Error("accepted http URL")
 	}
+}
+
+func TestSMTPAllowPlaintext(t *testing.T) {
+	addr, got := fakeRelay(t)
+	m, err := ParseSMTP("smtp://mailpit:1025?from=inkless@example.test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.addr, m.AllowPlaintext = addr, true
+	if err := m.Send(context.Background(), Message{To: "signer@example.test", Subject: "s", Text: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	<-got
 }
 
 func TestSMTPRefusesPlaintextRemote(t *testing.T) {

@@ -14,7 +14,7 @@ Issues and pull requests are welcome. For anything larger than a fix, open an is
 
 ```bash
 make ci       # what CI runs: tidy check, vet, lint, race tests, coverage, govulncheck, build
-make test-db  # storage and acceptance tests on SQLite, PostgreSQL and MySQL
+make test-db  # storage and acceptance tests on SQLite, PostgreSQL, MySQL, MinIO and Mailpit
 make fmt      # gofumpt and goimports
 make dss      # validate seals with EU DSS in Docker (slow on first run; also run weekly in CI)
 ```

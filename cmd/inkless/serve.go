@@ -145,9 +145,12 @@ func runServe(stderr io.Writer) (err error) {
 	var mailer mail.Mailer = mail.Log{Logger: log}
 	if c.smtp != "" {
 		u, _ := url.Parse(c.public)
-		if mailer, err = mail.ParseSMTP(c.smtp, "inkless@"+u.Hostname()); err != nil {
-			return fmt.Errorf("INKLESS_SMTP_URL: %w", err)
+		relay, perr := mail.ParseSMTP(c.smtp, "inkless@"+u.Hostname())
+		if perr != nil {
+			return fmt.Errorf("INKLESS_SMTP_URL: %w", perr)
 		}
+		relay.AllowPlaintext = c.dev()
+		mailer = relay
 	}
 	opts := server.Options{Ceremony: ceremony.Options{Secure: strings.HasPrefix(c.public, "https://"), TrustProxy: c.trustProxy}}
 	if c.tsa == "" {

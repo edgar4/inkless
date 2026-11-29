@@ -70,6 +70,7 @@ Changes to the API, event or CLI contract, newest first:
 
 | Version | Change | Reason |
 |---|---|---|
+| Unreleased | Operators: in development mode, `INKLESS_SMTP_URL` may name a relay without TLS on any host. `docker compose up` sends mail to Mailpit instead of the log. | A mail catcher in another container is not on loopback. Production still requires TLS. |
 | Unreleased | The module requires Go 1.27. | `digitorus/pdfsign` v1.0.0 and the current `digitorus/pkcs7` require it ([ADR 0001](adr/0001-pdf-signing-and-validation.md#version-pin)). |
 | Unreleased | Operators: new `INKLESS_BLOB_URL` (default `file:blobs`; `s3://...` for S3-compatible stores) selects where PDFs and artifacts are stored. The API is unchanged. | PDFs and artifacts moved out of the database into a content-addressed blob store; multi-instance deployments need S3. Migrations are automatic, and existing rows keep working. See [operations](operations.md#document-storage). |
 | v0.1.0-rc.2 | The session link opens an interstitial page; only its POST consumes the link. After signing, the signer sees a finished page with a Continue link to `return_url` instead of an immediate redirect. | Mail scanners used up single-use links on GET. The ceremony CSP's `form-action 'self'` also applies to redirects after a form post. |

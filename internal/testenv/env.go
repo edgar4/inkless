@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"html"
 	"io"
@@ -191,32 +192,77 @@ func (c *Clock) Now() time.Time { return time.Now().Add(time.Duration(c.offset.L
 // Advance moves the clock forward by d.
 func (c *Clock) Advance(d time.Duration) { c.offset.Add(int64(d)) }
 
-// Mailer captures messages instead of sending them.
+// Mailer captures messages instead of sending them, unless UseMailpit was
+// called.
 type Mailer struct {
-	mu   sync.Mutex
-	msgs []mail.Message
+	mu      sync.Mutex
+	msgs    []mail.Message
+	relay   mail.Mailer
+	mailpit string
 }
 
-// Send records msg.
-func (m *Mailer) Send(_ context.Context, msg mail.Message) error {
+// UseMailpit makes the mailer deliver through relay and read codes back from
+// the Mailpit API at api.
+func (m *Mailer) UseMailpit(relay mail.Mailer, api string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.msgs = append(m.msgs, msg)
+	m.relay, m.mailpit = relay, api
+}
+
+// Send records msg, or delivers it through the Mailpit relay.
+func (m *Mailer) Send(ctx context.Context, msg mail.Message) error {
+	m.mu.Lock()
+	relay := m.relay
+	if relay == nil {
+		m.msgs = append(m.msgs, msg)
+	}
+	m.mu.Unlock()
+	if relay != nil {
+		return relay.Send(ctx, msg) //nolint:wrapcheck // test double passes the relay's error through
+	}
 	return nil
 }
 
 var codeRE = regexp.MustCompile(`\b(\d{6})\b`)
 
-// LastCode returns the most recent code mailed to addr.
+// LastCode returns the most recent code mailed to addr, or "" if there is
+// none.
 func (m *Mailer) LastCode(addr string) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.mailpit != "" {
+		return mailpitCode(m.mailpit, addr)
+	}
 	for i := len(m.msgs) - 1; i >= 0; i-- {
 		if m.msgs[i].To == addr {
 			return codeRE.FindString(m.msgs[i].Text)
 		}
 	}
 	return ""
+}
+
+func mailpitCode(api, addr string) string {
+	var list struct{ Messages []struct{ ID string } }
+	if getJSON(api+"/api/v1/search?limit=1&query="+url.QueryEscape(`to:"`+addr+`"`), &list) != nil || len(list.Messages) == 0 {
+		return ""
+	}
+	var msg struct{ Text string }
+	if getJSON(api+"/api/v1/message/"+url.PathEscape(list.Messages[0].ID), &msg) != nil {
+		return ""
+	}
+	return codeRE.FindString(msg.Text)
+}
+
+func getJSON(u string, v any) error {
+	resp, err := http.Get(u) //nolint:gosec,noctx // test helper; u is the configured Mailpit API
+	if err != nil {
+		return err //nolint:wrapcheck // callers only test for failure
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("mailpit: http %d", resp.StatusCode)
+	}
+	return json.NewDecoder(resp.Body).Decode(v) //nolint:wrapcheck // callers only test for failure
 }
 
 // Browser drives the hosted ceremony like a user agent with cookies. It

@@ -33,7 +33,7 @@ It does **not** prove who was at the keyboard, only that someone with your appli
 ```bash
 go install github.com/edgar4/inkless/cmd/inkless@latest   # Go 1.27+
 docker pull ghcr.io/edgar4/inkless:<version>              # signed multi-arch image
-docker compose up                                         # from a clone: zero-config dev stack
+docker compose up                                         # from a clone: dev stack, mail in Mailpit at :8025
 ```
 
 Release binaries with checksums are attached to each [GitHub release](https://github.com/edgar4/inkless/releases).
