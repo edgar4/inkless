@@ -65,15 +65,17 @@ services:
 
   minio:
     profiles: [s3, test]
-    image: bitnamilegacy/minio:2025.7.23@sha256:8935e75fa5d11295c17171e4aa49efe390a1193cd7f12e4d21b92af9ffef09d7
+    image: cgr.dev/chainguard/minio:latest@sha256:37919418497f2f8ac6ef5c18760fcd01d1c8f2d17d36723fae0cb2fae67d8093
+    command: [server, /data]
     environment:
       MINIO_ROOT_USER: inkless-dev
       MINIO_ROOT_PASSWORD: inkless-dev-secret
-      MINIO_DEFAULT_BUCKETS: inkless-test
+      MC_HOST_local: http://inkless-dev:inkless-dev-secret@127.0.0.1:9000
+      MC_CONFIG_DIR: /tmp/mc
     ports:
       - "127.0.0.1:19000:9000"
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/minio/health/ready"]
+      test: ["CMD", "mc", "mb", "--ignore-existing", "local/inkless-test"]
       interval: 2s
       retries: 30
 

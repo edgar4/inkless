@@ -94,29 +94,8 @@ jobs:
       - run: make test-race cover
 
   databases:
-    name: Tests on PostgreSQL and MySQL
+    name: Tests on PostgreSQL, MySQL and MinIO
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports: ["15432:5432"]
-        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
-      mysql:
-        image: mysql:8.4@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00
-        env:
-          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
-        ports: ["13306:3306"]
-        options: --health-cmd "mysqladmin ping -h 127.0.0.1" --health-interval 2s --health-retries 60
-      minio:
-        image: bitnamilegacy/minio:2025.7.23@sha256:8935e75fa5d11295c17171e4aa49efe390a1193cd7f12e4d21b92af9ffef09d7
-        env:
-          MINIO_ROOT_USER: inkless-dev
-          MINIO_ROOT_PASSWORD: inkless-dev-secret
-          MINIO_DEFAULT_BUCKETS: inkless-test
-        ports: ["19000:9000"]
-        options: --health-cmd "curl -fsS http://127.0.0.1:9000/minio/health/ready" --health-interval 2s --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -125,7 +104,7 @@ jobs:
           cache-dependency-path: |
             go.sum
             tools/go.sum
-      - run: make test-db DB_UP=true
+      - run: make test-db
 
   build:
     name: Build cmd/inkless
