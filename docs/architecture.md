@@ -24,13 +24,13 @@ Public packages are the supported API. Everything under `internal/` can change i
 | `internal/server` | Assembles the HTTP handler. |
 | `internal/pack` | Builds evidence packages and signed key lists. |
 | `internal/seal` | PAdES seal and summary page, as one incremental update. |
-| `internal/pdf` | Upload checks. |
+| `internal/pdf` | Upload checks and merging. |
 | `internal/signer`, `internal/signer/awskms` | Signing keys (KMS or development), published key material, key list editing. |
 | `internal/tsa` | RFC 3161 client. |
 | `internal/mail` | SMTP and development log mailers. |
 | `internal/devpki` | Synthetic keys, certificates and a test TSA for development and tests. |
 | `internal/fixture`, `internal/testenv` | Synthetic fixtures and an in-process service for tests. |
-| `cmd/inkless` | `serve`, `verify`, `apps`, `keys`, `healthcheck`, `version`. |
+| `cmd/inkless` | `serve`, `verify`, `merge`, `apps`, `keys`, `healthcheck`, `version`. |
 | `examples/client`, `examples/e2e` | An integration using only `client`; an in-process end-to-end run. |
 
 ## Dependency rules

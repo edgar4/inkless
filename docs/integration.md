@@ -15,7 +15,7 @@ inkless apps create -name "My App (dev)" -origin http://localhost:3000 -webhook-
 
 ## Flow
 
-1. `POST /v1/documents` with the PDF (`Content-Type: application/pdf`) and `X-Expected-SHA256`. Encrypted, already signed and oversize PDFs are rejected.
+1. `POST /v1/documents` with the PDF (`Content-Type: application/pdf`) and `X-Expected-SHA256`. Encrypted, already signed and oversize PDFs are rejected. To sign several PDFs as one document, send them as `pdf` parts of a `multipart/form-data` body (`client.UploadDocuments`); Inkless merges them in order. `inkless merge` does the same locally.
 2. `POST /v1/signing-requests` with signers (`ref`, `name`, `email`, `order`), `routing` (`parallel` or `sequential`), `expires_at`, and your opaque `external_ref` and `metadata`.
 3. `POST /v1/signing-requests/{id}/issue`. From here nothing in the request can change; revoke it and create a new one instead.
 4. When a signer is `ready` and logged in to your application, `POST /v1/signing-requests/{id}/signers/{ref}/sessions` with your assertion about them (`subject`, `email`, `method`, `authenticated_at`) and a `return_url` on an allowed origin. The assertion email must equal the signer's email. Redirect the browser to the returned `url` straight away. It expires in 10 minutes. Opening it shows a short page with a button; only that button (a POST) uses the link, so mail scanners and link previews cannot use it up. Each signer may have at most 10 sessions per request (`429 too_many_sessions`).
@@ -70,6 +70,7 @@ Changes to the API, event or CLI contract, newest first:
 
 | Version | Change | Reason |
 |---|---|---|
+| v0.1.0 | `POST /v1/documents` also accepts `multipart/form-data` with several `pdf` parts and stores them merged in order. New `client.UploadDocuments` and `inkless merge`. | Signing several PDFs as one document. |
 | v0.1.0 | Operators: in development mode, `INKLESS_SMTP_URL` may name a relay without TLS on any host. `docker compose up` sends mail to Mailpit instead of the log. | A mail catcher in another container is not on loopback. Production still requires TLS. |
 | v0.1.0 | The module requires Go 1.27. | `digitorus/pdfsign` v1.0.0 and the current `digitorus/pkcs7` require it ([ADR 0001](adr/0001-pdf-signing-and-validation.md#version-pin)). |
 | v0.1.0 | Operators: new `INKLESS_BLOB_URL` (default `file:blobs`; `s3://...` for S3-compatible stores) selects where PDFs and artifacts are stored. The API is unchanged. | PDFs and artifacts moved out of the database into a content-addressed blob store; multi-instance deployments need S3. Migrations are automatic, and existing rows keep working. See [operations](operations.md#document-storage). |

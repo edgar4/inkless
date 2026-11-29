@@ -66,7 +66,7 @@ req, _ := c.CreateSigningRequest(ctx, client.CreateSigningRequest{
 req, _ = c.Issue(ctx, req.ID, client.IdempotencyKey())
 ```
 
-Error handling is omitted for brevity. Sessions, webhooks and reconciliation are in the [integration guide](docs/integration.md); a complete program is in [examples/client](examples/client/main.go).
+To sign several PDFs as one document, `c.UploadDocuments(ctx, [][]byte{a, b}, key)` merges them in order; `inkless merge -out out.pdf a.pdf b.pdf` does the same locally. Error handling is omitted for brevity. Sessions, webhooks and reconciliation are in the [integration guide](docs/integration.md); a complete program is in [examples/client](examples/client/main.go).
 
 ## Documentation
 

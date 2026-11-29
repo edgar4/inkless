@@ -165,10 +165,32 @@ func decode(body []byte, v any) error {
 }
 
 func (a *api) createDocument(r *http.Request, app string, body []byte) (status int, resp any, err error) {
-	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/pdf" {
-		return 0, nil, &service.Error{Status: 415, Code: "unsupported_media_type", Message: "Content-Type must be application/pdf"}
+	var parts [][]byte
+	switch mt, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt {
+	case "application/pdf":
+	case "multipart/form-data":
+		mr := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+		for {
+			p, perr := mr.NextPart()
+			if errors.Is(perr, io.EOF) {
+				break
+			}
+			var b []byte
+			if perr == nil && p.FormName() == "pdf" {
+				b, perr = io.ReadAll(p)
+				parts = append(parts, b)
+			}
+			if perr != nil {
+				return 0, nil, &service.Error{Status: 400, Code: "invalid_request", Message: "malformed multipart body"}
+			}
+		}
+		if parts == nil {
+			return 0, nil, &service.Error{Status: 400, Code: "invalid_request", Message: "at least one pdf part is required"}
+		}
+	default:
+		return 0, nil, &service.Error{Status: 415, Code: "unsupported_media_type", Message: "Content-Type must be application/pdf or multipart/form-data"}
 	}
-	d, err := a.s.CreateDocument(r.Context(), app, body, r.Header.Get("X-Expected-SHA256"))
+	d, err := a.s.CreateDocument(r.Context(), app, body, parts, r.Header.Get("X-Expected-SHA256"))
 	return 201, d, err
 }
 

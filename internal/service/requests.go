@@ -19,16 +19,19 @@ import (
 	"github.com/edgar4/inkless/storage"
 )
 
-// CreateDocument stores an immutable PDF after checking its digest and limits.
-func (s *Service) CreateDocument(ctx context.Context, app string, b []byte, expectedSHA256 string) (*client.Document, error) {
-	sum := evidence.SHA256Hex(b)
-	if exp := strings.ToLower(strings.TrimSpace(expectedSHA256)); exp != sum {
+// CreateDocument checks body against expectedSHA256 and stores an immutable
+// PDF: parts merged in order, or body itself when parts is nil.
+func (s *Service) CreateDocument(ctx context.Context, app string, body []byte, parts [][]byte, expectedSHA256 string) (*client.Document, error) {
+	if exp := strings.ToLower(strings.TrimSpace(expectedSHA256)); exp != evidence.SHA256Hex(body) {
 		if _, err := hex.DecodeString(exp); err != nil || len(exp) != 64 {
 			return nil, errf(400, "invalid_request", "X-Expected-SHA256 must be 64 hex characters")
 		}
 		return nil, errf(422, "document_digest_mismatch", "the uploaded bytes do not match X-Expected-SHA256")
 	}
-	pages, err := pdf.Inspect(b, s.cfg.PDFLimits)
+	if parts == nil {
+		parts = [][]byte{body}
+	}
+	b, pages, err := pdf.Merge(parts, s.cfg.PDFLimits) //nolint:contextcheck // CPU-bound and bounded by the upload limits, like seal.Check
 	if err != nil {
 		status, code := 422, "pdf_malformed"
 		switch {
@@ -45,7 +48,7 @@ func (s *Service) CreateDocument(ctx context.Context, app string, b []byte, expe
 		}
 		return nil, errf(status, code, "%v", err)
 	}
-	d := storage.Document{ID: newID("doc"), ApplicationID: app, SHA256: sum, Size: int64(len(b)), Pages: pages, CreatedAt: s.now()}
+	d := storage.Document{ID: newID("doc"), ApplicationID: app, SHA256: evidence.SHA256Hex(b), Size: int64(len(b)), Pages: pages, CreatedAt: s.now()}
 	if _, err := s.putBlob(ctx, b); err != nil {
 		return nil, err
 	}

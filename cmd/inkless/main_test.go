@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/edgar4/inkless/internal/fixture"
+	"github.com/edgar4/inkless/internal/pdf"
 	"github.com/edgar4/inkless/verify"
 )
 
@@ -57,9 +59,32 @@ func TestVerifyTamperedExitsOne(t *testing.T) {
 	}
 }
 
+func TestMerge(t *testing.T) {
+	tmp := t.TempDir()
+	in := filepath.Join(tmp, "in.pdf")
+	if err := os.WriteFile(in, fixture.SyntheticPDF("Synthetic"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(tmp, "out.pdf")
+	var msg bytes.Buffer
+	if code := run([]string{"merge", "-out", out, in, in}, &msg, &msg); code != 0 {
+		t.Fatalf("exit %d: %s", code, msg.String())
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := pdf.Inspect(b, pdf.DefaultLimits); err != nil || n != 2 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if code := run([]string{"merge", "-out", out, in, filepath.Join(dir, "final.pdf")}, &msg, &msg); code != 1 {
+		t.Fatalf("signed input: exit %d", code)
+	}
+}
+
 func TestUsage(t *testing.T) {
 	var out bytes.Buffer
-	for _, args := range [][]string{nil, {"verify"}, {"nope"}, {"verify", "-seal-ca", "missing.pem", "x.zip"}} {
+	for _, args := range [][]string{nil, {"verify"}, {"nope"}, {"verify", "-seal-ca", "missing.pem", "x.zip"}, {"merge", "-out", "x.pdf", "a.pdf"}} {
 		if code := run(args, &out, &out); code != 2 {
 			t.Errorf("%v: exit %d", args, code)
 		}

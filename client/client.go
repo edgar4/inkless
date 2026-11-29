@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"time"
@@ -131,12 +133,45 @@ func requestPath(id string, parts ...string) string {
 	return strings.Join(append([]string{"/v1/signing-requests", url.PathEscape(id)}, parts...), "/")
 }
 
-// UploadDocument stores a PDF. The client sends the PDF's SHA-256 and Inkless
-// rejects the upload if the received bytes do not match it.
+// UploadDocument stores a PDF. The client sends the SHA-256 of the request
+// body and Inkless rejects the upload if the received bytes do not match it.
 func (c *Client) UploadDocument(ctx context.Context, pdf []byte, idemKey string) (*Document, error) {
-	sum := sha256.Sum256(pdf)
+	return c.upload(ctx, "application/pdf", pdf, idemKey)
+}
+
+// UploadDocuments merges PDFs, in order, into one stored document. Each PDF
+// must pass the same checks as UploadDocument, and so must the result.
+func (c *Client) UploadDocuments(ctx context.Context, pdfs [][]byte, idemKey string) (*Document, error) {
+	h := sha256.New()
+	for _, p := range pdfs {
+		h.Write(p)
+	}
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	// A retry must send identical bytes to match the idempotency record.
+	if err := mw.SetBoundary(hex.EncodeToString(h.Sum(nil))); err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+	for _, p := range pdfs {
+		w, err := mw.CreatePart(textproto.MIMEHeader{
+			"Content-Disposition": {`form-data; name="pdf"; filename="document.pdf"`},
+			"Content-Type":        {"application/pdf"},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("encode request: %w", err)
+		}
+		_, _ = w.Write(p)
+	}
+	if err := mw.Close(); err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+	return c.upload(ctx, mw.FormDataContentType(), body.Bytes(), idemKey)
+}
+
+func (c *Client) upload(ctx context.Context, contentType string, body []byte, idemKey string) (*Document, error) {
+	sum := sha256.Sum256(body)
 	var d Document
-	if err := c.do(ctx, http.MethodPost, "/v1/documents", idemKey, "application/pdf", pdf,
+	if err := c.do(ctx, http.MethodPost, "/v1/documents", idemKey, contentType, body,
 		http.Header{"X-Expected-Sha256": {hex.EncodeToString(sum[:])}}, &d); err != nil {
 		return nil, err
 	}

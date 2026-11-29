@@ -63,6 +63,7 @@ func TestAcceptance(t *testing.T) {
 				{"ReturnURLMustBeAllowed", testReturnURLMustBeAllowed},
 				{"IdempotencyKeys", testIdempotencyKeys},
 				{"UploadRejects", testUploadRejects},
+				{"UploadMerged", testUploadMerged},
 				{"WebhookRetry", testWebhookRetry},
 				{"SignRequiresDocumentView", testSignRequiresDocumentView},
 				{"SignerLockout", testSignerLockout},
@@ -560,6 +561,18 @@ func testUploadRejects(t *testing.T) {
 	}
 	encrypted := bytes.Replace(fixture.SyntheticPDF("Synthetic"), []byte("/Info 6 0 R"),
 		[]byte("/Info 6 0 R /Encrypt << /Filter /Standard /V 1 /R 2 /O <00> /U <00> /P -4 >>"), 1)
+	form := func(name string, parts ...[]byte) []byte {
+		var b bytes.Buffer
+		mw := multipart.NewWriter(&b)
+		_ = mw.SetBoundary("synthetic")
+		for _, p := range parts {
+			w, _ := mw.CreateFormFile(name, "x.pdf")
+			_, _ = w.Write(p)
+		}
+		_ = mw.Close()
+		return b.Bytes()
+	}
+	mp := "multipart/form-data; boundary=synthetic"
 	for name, tc := range map[string]struct {
 		body   []byte
 		ctype  string
@@ -572,6 +585,9 @@ func testUploadRejects(t *testing.T) {
 		"digest":    {fixture.SyntheticPDF("x"), "application/pdf", strings.Repeat("0", 64), 422, "document_digest_mismatch"},
 		"signed":    {signed, "application/pdf", "", 422, "pdf_signed"},
 		"encrypted": {encrypted, "application/pdf", "", 422, "pdf_encrypted"},
+		"no parts":  {form("file", fixture.SyntheticPDF("x")), mp, "", 400, "invalid_request"},
+		"bad form":  {[]byte("--synthetic\r\n"), mp, "", 400, "invalid_request"},
+		"part":      {form("pdf", fixture.SyntheticPDF("x"), signed), mp, "", 422, "pdf_signed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			req, _ := http.NewRequest(http.MethodPost, env.URL+"/v1/documents", bytes.NewReader(tc.body))
@@ -590,6 +606,19 @@ func testUploadRejects(t *testing.T) {
 				t.Fatalf("%d %s, want %d %s", code, e.Error.Code, tc.want, tc.code)
 			}
 		})
+	}
+}
+
+func testUploadMerged(t *testing.T) {
+	c, _ := newApp(t, "")
+	ctx, key := context.Background(), client.IdempotencyKey()
+	pdfs := [][]byte{fixture.SyntheticPDF("Synthetic one"), fixture.SyntheticPDF("Synthetic two")}
+	d1, err := c.UploadDocuments(ctx, pdfs, key)
+	if err != nil || d1.Pages != 2 {
+		t.Fatalf("%v %+v", err, d1)
+	}
+	if d2, err := c.UploadDocuments(ctx, pdfs, key); err != nil || d2.ID != d1.ID {
+		t.Fatalf("retry: %v %+v", err, d2)
 	}
 }
 

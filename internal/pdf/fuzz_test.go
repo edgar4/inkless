@@ -26,3 +26,19 @@ func FuzzInspect(f *testing.F) {
 		}
 	})
 }
+
+func FuzzMerge(f *testing.F) {
+	valid := fixture.SyntheticPDF("Synthetic")
+	f.Add(valid)
+	f.Add(valid[:len(valid)/2])
+	f.Add([]byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<</Root 1 0 R>>\n%%EOF"))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		m, pages, err := Merge([][]byte{valid, b}, DefaultLimits)
+		if err != nil {
+			return
+		}
+		if n, err := Inspect(m, DefaultLimits); err != nil || n != pages {
+			t.Fatalf("merged result fails Inspect: pages=%d n=%d %v", pages, n, err)
+		}
+	})
+}
