@@ -7,18 +7,42 @@ For operators. This page goes from nothing to a running production server and sa
 | Item | Where it comes from | Cost |
 |---|---|---|
 | A domain and a host that runs Docker | Any provider | |
-| AWS account with KMS | [AWS KMS](#1-aws-kms-key) | About 1 USD per key per month plus requests |
+| Signing key | [OpenBao or Vault, AWS KMS, or a key file](#1-signing-key) | Free (self-hosted OpenBao, file) or about 1 USD per KMS key per month plus requests |
 | An offline machine for the root key | A laptop or HSM you control | |
 | Seal certificate | [Your own CA](#3-seal-certificate) or a commercial or EU qualified CA | Free (private) to a yearly fee |
 | Timestamp authority (TSA) | [A provider with https](#4-timestamp-authority) | Free for testing, contract for production |
 | SMTP relay and DNS records | [A mail provider](#5-smtp-and-dns) | Usually per message |
 | PostgreSQL or MySQL (optional) | [Self-hosted or managed](#6-database-and-document-storage) | SQLite is enough for one instance |
 
-Install the `inkless` binary on your admin machine and the offline machine ([README](../README.md#install)). The admin machine needs AWS credentials for `keys csr`. The root key stays on the offline machine.
+Install the `inkless` binary on your admin machine and the offline machine ([README](../README.md#install)). The admin machine needs access to the signing key for `keys csr`. The root key stays on the offline machine.
 
-## 1. AWS KMS key
+No commercial service is required: OpenBao, a private CA, a public TSA such as DFN, your own SMTP server, and SQLite or PostgreSQL cover every item.
 
-Create one P-256 signing key. It seals PDFs and signs evidence ([ADR 0008](adr/0008-one-kms-key.md)).
+## 1. Signing key
+
+One P-256 key seals PDFs and signs evidence ([ADR 0008](adr/0008-one-kms-key.md)). `INKLESS_SIGNING_KEY` names it by URL; pick one provider ([key-management.md](key-management.md#key-providers) has the details):
+
+| Provider | `INKLESS_SIGNING_KEY` | Key can be copied off the host |
+|---|---|---|
+| OpenBao or Vault Transit, self-hosted | `transit://bao.internal:8200/transit/seal` | No |
+| AWS KMS | `awskms:alias/inkless-2026-1` | No |
+| Key file | `file:/run/secrets/seal.key` | Yes |
+
+OpenBao (`vault` takes the same commands):
+
+```bash
+bao secrets enable transit
+bao write -f transit/keys/seal type=ecdsa-p256
+bao policy write inkless - <<'EOF'
+path "transit/keys/seal" { capabilities = ["read"] }
+path "transit/sign/seal" { capabilities = ["update"] }
+EOF
+bao token create -policy=inkless -period=24h -orphan
+```
+
+`serve` reads the token from `VAULT_TOKEN`, or from `?token_file=PATH` written and renewed by an OpenBao agent. Add `&ca_file=PATH` if the server's certificate is from a private CA.
+
+AWS KMS:
 
 ```bash
 aws kms create-key --key-spec ECC_NIST_P256 --key-usage SIGN_VERIFY \
@@ -26,7 +50,7 @@ aws kms create-key --key-spec ECC_NIST_P256 --key-usage SIGN_VERIFY \
 aws kms create-alias --alias-name alias/inkless-2026-1 --target-key-id "$KMS_KEY_ARN"
 ```
 
-Use the key ARN as `INKLESS_KMS_KEY`. Attach this policy to the identity that runs `serve` and to the admin identity:
+Attach this policy to the identity that runs `serve` and to the admin identity:
 
 ```json
 {
@@ -41,13 +65,23 @@ Use the key ARN as `INKLESS_KMS_KEY`. Attach this policy to the identity that ru
 
 Credentials come from the AWS SDK default chain: `AWS_REGION`, `AWS_PROFILE`, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, or an instance or task role. Prefer a role on the server.
 
-## 2. Root key and key list
-
-On the admin machine, export the KMS public key:
+Key file:
 
 ```bash
-aws kms get-public-key --key-id "$KMS_KEY_ARN" --query PublicKey --output text \
-  | base64 -d | openssl pkey -pubin -inform DER -out service-2026-1.pem
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out seal.key
+```
+
+Anyone who can read the file, the host's backups or its secrets store can copy the key, and nothing logs its use. Back it up offline like the root key.
+
+Below, `KEY` is your `INKLESS_SIGNING_KEY`.
+
+## 2. Root key and key list
+
+On the admin machine, export the public key. A certificate request carries it, so this works for every provider:
+
+```bash
+inkless keys csr -key "$KEY" -cn "Example Signing Service" > seal.csr
+openssl req -in seal.csr -pubkey -noout -out service-2026-1.pem
 ```
 
 Carry `service-2026-1.pem` to the offline machine and run:
@@ -57,15 +91,11 @@ inkless keys root -out root.key        # prints the root thumbprint, published t
 inkless keys add -root root.key -list keys.json -kid service-2026-1 -public service-2026-1.pem
 ```
 
-Back up `root.key` offline and never copy it elsewhere. Carry the signed `keys.json` back. On a machine with both the root key and AWS credentials, `keys add -kms "$KMS_KEY_ARN"` does the same in one step.
+Back up `root.key` offline and never copy it elsewhere. Carry the signed `keys.json` back. On a machine with both the root key and access to the signing key, `keys add -key "$KEY"` does the same in one step.
 
 ## 3. Seal certificate
 
-```bash
-inkless keys csr -kms "$KMS_KEY_ARN" -cn "Example Signing Service" > seal.csr
-```
-
-Send `seal.csr` to a CA. For trust in Adobe Acrobat or EU validators, use an AATL or EU qualified CA ([key-management.md](key-management.md#seal-certificate)): it returns the certificate chain and names its root, which is your `seal-ca.pem`. Build `chain.pem` leaf first.
+Send `seal.csr` from step 2 to a CA. For trust in Adobe Acrobat or EU validators, use an AATL or EU qualified CA ([key-management.md](key-management.md#seal-certificate)): it returns the certificate chain and names its root, which is your `seal-ca.pem`. Build `chain.pem` leaf first.
 
 For a private CA, openssl is enough. Keep `seal-ca.key` offline like the root key:
 
@@ -129,7 +159,7 @@ Use any provider with SMTP over STARTTLS (port 587) or implicit TLS (465), such 
 INKLESS_SMTP_URL="smtp://$SMTP_USER:$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$SMTP_PASSWORD")@email-smtp.eu-central-1.amazonaws.com:587?from=sign@example.test"
 ```
 
-URL-encode the user and password: SES passwords contain `+` and `/`. Without `from=`, mail comes from `inkless@<public host>`. Signers cannot finish without their code, so keep the from domain deliverable:
+URL-encode the password, as above, and the user if it has special characters: SES passwords contain `+` and `/`. Without `from=`, mail comes from `inkless@<public host>`. Signers cannot finish without their code, so keep the from domain deliverable:
 
 - **SPF**: a TXT record on the from domain (or the provider's custom MAIL FROM domain) including the provider, for example `v=spf1 include:amazonses.com ~all`.
 - **DKIM**: the records the provider gives you.
@@ -189,12 +219,13 @@ services:
     security_opt: ["no-new-privileges:true"]
     environment:
       INKLESS_PUBLIC_URL: https://${DOMAIN:?}
-      INKLESS_KMS_KEY: ${INKLESS_KMS_KEY:?}
+      INKLESS_SIGNING_KEY: ${INKLESS_SIGNING_KEY:?}
+      VAULT_TOKEN: ${VAULT_TOKEN:-}
       INKLESS_SMTP_URL: ${INKLESS_SMTP_URL:?}
       INKLESS_TSA_URL: ${INKLESS_TSA_URL:?}
       INKLESS_DATABASE_URL: postgres://inkless:${POSTGRES_PASSWORD:?}@postgres:5432/inkless?sslmode=disable
       INKLESS_TRUST_PROXY: "true"
-      AWS_REGION: ${AWS_REGION:?}
+      AWS_REGION: ${AWS_REGION:-}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
     volumes:
@@ -243,18 +274,21 @@ volumes:
 }
 ```
 
-`.env`, readable only by the operator. Leave the AWS keys empty on a host with an instance role:
+`.env`, readable only by the operator. `VAULT_TOKEN` is for a `transit://` key. The AWS variables are for an `awskms:` key or S3; leave the access keys empty on a host with an instance role, and all three empty without AWS:
 
 ```bash
 DOMAIN=sign.example.test
-INKLESS_KMS_KEY=arn:aws:kms:eu-central-1:111122223333:key/...
+INKLESS_SIGNING_KEY=transit://bao.internal:8200/transit/seal
+VAULT_TOKEN=...
 INKLESS_SMTP_URL=smtp://...
 INKLESS_TSA_URL=https://...
 POSTGRES_PASSWORD=...
-AWS_REGION=eu-central-1
+AWS_REGION=
 AWS_ACCESS_KEY_ID=
 AWS_SECRET_ACCESS_KEY=
 ```
+
+For a key file, set `INKLESS_SIGNING_KEY=file:/run/secrets/seal.key`, add `- ./seal.key:/run/secrets/seal.key:ro` under the `inkless` volumes, and make the file readable by the container user only: `sudo chown 65532 seal.key && sudo chmod 400 seal.key`.
 
 Publish the keys, create an application, start, and export the trust data:
 
@@ -267,15 +301,15 @@ docker compose up -d
 mkdir trust && docker compose run --rm --user "$(id -u):$(id -g)" -v "$PWD/trust:/trust" inkless keys trust -out /trust
 ```
 
-`apps create` prints the API key and webhook secret once. `serve` refuses to start, with the reason in `docker compose logs inkless`, if a variable is missing, the URLs are not https, or the published certificate or key list does not match the KMS key. Publish `trust/root.txt` through a channel you control, separately from the service, and give verifiers `trust/` ([verification.md](verification.md)).
+`apps create` prints the API key and webhook secret once. `serve` refuses to start, with the reason in `docker compose logs inkless`, if a variable is missing, the URLs are not https, or the published certificate or key list does not match the signing key. Publish `trust/root.txt` through a channel you control, separately from the service, and give verifiers `trust/` ([verification.md](verification.md)).
 
 Pin the image by digest and check its signature before upgrading ([operations.md](operations.md#docker)).
 
 ## Checklist
 
-1. KMS key created; policy attached to the server and admin identities.
-2. `keys root` on the offline machine; root key backed up; `keys add`.
-3. `keys csr`; certificate issued; `chain.pem` and `seal-ca.pem` built.
+1. Signing key created in OpenBao, Vault or AWS KMS with access for the server and admin, or as a file.
+2. `keys csr` and the public key exported; `keys root` on the offline machine; root key backed up; `keys add`.
+3. Certificate issued for `seal.csr`; `chain.pem` and `seal-ca.pem` built.
 4. TSA chosen; `tsa-ca.pem` checked with `openssl ts -verify`.
 5. SMTP credentials; SPF, DKIM and DMARC published; out of any sandbox.
 6. Database and, if used, S3 bucket and policy.

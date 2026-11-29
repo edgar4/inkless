@@ -26,24 +26,26 @@ import (
 	"github.com/edgar4/inkless/internal/server"
 	"github.com/edgar4/inkless/internal/service"
 	"github.com/edgar4/inkless/internal/signer"
-	"github.com/edgar4/inkless/internal/signer/awskms"
+	_ "github.com/edgar4/inkless/internal/signer/awskms"  // registers the awskms key provider
+	_ "github.com/edgar4/inkless/internal/signer/transit" // registers the transit key providers
 	"github.com/edgar4/inkless/storage"
 	_ "github.com/edgar4/inkless/storage/mysql"    // registers the mysql driver
 	_ "github.com/edgar4/inkless/storage/postgres" // registers the postgres driver
 	_ "github.com/edgar4/inkless/storage/sqlite"   // registers the sqlite driver
 )
 
-var openKMS = func(ctx context.Context, keyID string) (crypto.Signer, error) { return awskms.Open(ctx, keyID) }
-
 type config struct {
-	db, blobs, addr, public, kms, smtp, tsa string
+	db, blobs, addr, public, key, smtp, tsa string
 	trustProxy                              bool
 }
 
 func loadConfig() (config, error) {
 	c := config{
 		db: os.Getenv("INKLESS_DATABASE_URL"), blobs: os.Getenv("INKLESS_BLOB_URL"), addr: os.Getenv("INKLESS_ADDR"), public: os.Getenv("INKLESS_PUBLIC_URL"),
-		kms: os.Getenv("INKLESS_KMS_KEY"), smtp: os.Getenv("INKLESS_SMTP_URL"), tsa: os.Getenv("INKLESS_TSA_URL"),
+		key: os.Getenv("INKLESS_SIGNING_KEY"), smtp: os.Getenv("INKLESS_SMTP_URL"), tsa: os.Getenv("INKLESS_TSA_URL"),
+	}
+	if v := os.Getenv("INKLESS_KMS_KEY"); v != "" {
+		return c, fmt.Errorf("INKLESS_KMS_KEY was replaced by INKLESS_SIGNING_KEY=awskms:%s", v)
 	}
 	if v := os.Getenv("INKLESS_TRUST_PROXY"); v != "" {
 		var err error
@@ -53,7 +55,7 @@ func loadConfig() (config, error) {
 	}
 	if c.addr == "" {
 		c.addr = ":8080"
-		if c.kms == "" && (c.public == "" || isLocalURL(c.public)) {
+		if c.key == "" && (c.public == "" || isLocalURL(c.public)) {
 			c.addr = "127.0.0.1:8080"
 		}
 	}
@@ -74,7 +76,7 @@ func loadConfig() (config, error) {
 	}
 	if !c.dev() {
 		var missing []string
-		for name, v := range map[string]string{"INKLESS_KMS_KEY": c.kms, "INKLESS_SMTP_URL": c.smtp, "INKLESS_TSA_URL": c.tsa} {
+		for name, v := range map[string]string{"INKLESS_SIGNING_KEY": c.key, "INKLESS_SMTP_URL": c.smtp, "INKLESS_TSA_URL": c.tsa} {
 			if v == "" {
 				missing = append(missing, name)
 			}
@@ -93,10 +95,10 @@ func loadConfig() (config, error) {
 	return c, nil
 }
 
-// dev reports whether development keys may be used: no KMS key and a
+// dev reports whether development keys may be used: no signing key and a
 // public URL only this machine can reach.
 func (c *config) dev() bool {
-	return c.kms == "" && isLocalURL(c.public)
+	return c.key == "" && isLocalURL(c.public)
 }
 
 func isLocalURL(raw string) bool {
@@ -131,7 +133,7 @@ func runServe(stderr io.Writer) (err error) {
 		keys, err = signer.Dev(ctx, st)
 	} else {
 		var k crypto.Signer
-		if k, err = openKMS(ctx, c.kms); err == nil {
+		if k, err = signer.OpenKey(ctx, c.key); err == nil {
 			keys, err = signer.Production(ctx, st, k)
 		}
 	}

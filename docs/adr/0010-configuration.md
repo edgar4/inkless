@@ -1,6 +1,6 @@
 # ADR 0010: Environment-only configuration
 
-Status: accepted, date 2026-11-28. Replaces `INKLESS_ENV`, `INKLESS_KEYS_DIR`, `INKLESS_BASE_URL` and `INKLESS_SECRET` used before v0.1.0-rc.1.
+Status: accepted, date 2026-11-28. Amended by [ADR 0011](0011-key-providers.md) (`INKLESS_SIGNING_KEY` replaces `INKLESS_KMS_KEY`). Replaces `INKLESS_ENV`, `INKLESS_KEYS_DIR`, `INKLESS_BASE_URL` and `INKLESS_SECRET` used before v0.1.0-rc.1.
 
 ## Decision
 

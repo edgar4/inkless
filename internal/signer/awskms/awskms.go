@@ -1,4 +1,5 @@
-// Package awskms provides a crypto.Signer backed by AWS KMS.
+// Package awskms registers the signing key provider for URLs of the form
+// awskms:KEY (a key id, alias/NAME or key ARN), backed by AWS KMS.
 package awskms
 
 import (
@@ -10,12 +11,19 @@ import (
 	"crypto/x509"
 	"fmt"
 	"io"
+	"net/url"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/kms/types"
+
+	"github.com/edgar4/inkless/internal/signer"
 )
+
+func init() {
+	signer.RegisterKeyProvider("awskms", func(ctx context.Context, u *url.URL) (crypto.Signer, error) { return Open(ctx, u.Opaque) })
+}
 
 const signTimeout = 15 * time.Second
 

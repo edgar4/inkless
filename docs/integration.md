@@ -82,6 +82,7 @@ Changes to the API, event or CLI contract, newest first:
 
 | Version | Change | Reason |
 |---|---|---|
+| Unreleased | Operators: `INKLESS_SIGNING_KEY` replaces `INKLESS_KMS_KEY`; use `awskms:<key id>` for an existing KMS key. `serve` refuses to start while `INKLESS_KMS_KEY` is set. `inkless keys add` and `keys csr` take `-key URL` instead of `-kms KEY_ID`. New providers: OpenBao or Vault Transit (`transit://`) and key files (`file:`). | Production without AWS ([ADR 0011](adr/0011-key-providers.md)). |
 | Unreleased | New `inkless api get`, `list`, `artifact`, `deliveries` and `revoke`. | Inspect requests, fetch artifacts and revoke without writing code. |
 | v0.1.0 | `POST /v1/documents` also accepts `multipart/form-data` with several `pdf` parts and stores them merged in order. New `client.UploadDocuments` and `inkless merge`. | Signing several PDFs as one document. |
 | v0.1.0 | Operators: in development mode, `INKLESS_SMTP_URL` may name a relay without TLS on any host. `docker compose up` sends mail to Mailpit instead of the log. | A mail catcher in another container is not on loopback. Production still requires TLS. |

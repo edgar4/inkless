@@ -1,10 +1,16 @@
 // Command e2e runs a complete signing flow against an in-process Inkless:
 // two synthetic signers sign in sequence through the hosted pages, webhooks
 // are received and verified, and the artifacts pass verification.
+//
+// INKLESS_TEST_SIGNING_KEY seals and signs evidence with a key provider URL
+// (for example an OpenBao Transit key) instead of a development key;
+// INKLESS_TEST_SMTP_URL and INKLESS_TEST_MAILPIT_URL send the codes through
+// Mailpit.
 package main
 
 import (
 	"context"
+	"crypto"
 	"errors"
 	"flag"
 	"fmt"
@@ -25,6 +31,7 @@ import (
 	"github.com/edgar4/inkless/internal/mail"
 	"github.com/edgar4/inkless/internal/service"
 	"github.com/edgar4/inkless/internal/signer"
+	_ "github.com/edgar4/inkless/internal/signer/transit" // registers the transit key providers
 	"github.com/edgar4/inkless/internal/testenv"
 	"github.com/edgar4/inkless/verify"
 )
@@ -74,7 +81,14 @@ func run(ctx context.Context, driver, out string, logf func(string, ...any)) err
 		return err
 	}
 	defer dropDB()
-	pki, err := devpki.New(time.Now())
+	var sealKey crypto.Signer
+	if raw := os.Getenv("INKLESS_TEST_SIGNING_KEY"); raw != "" {
+		if sealKey, err = signer.OpenKey(ctx, raw); err != nil {
+			return fmt.Errorf("INKLESS_TEST_SIGNING_KEY: %w", err)
+		}
+		logf("seal and evidence key from %s", strings.SplitN(raw, ":", 2)[0])
+	}
+	pki, err := devpki.NewWithSealKey(time.Now(), sealKey)
 	if err != nil {
 		return fmt.Errorf("dev pki: %w", err)
 	}

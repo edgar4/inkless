@@ -14,11 +14,13 @@ Issues and pull requests are welcome. For anything larger than a fix, open an is
 
 ```bash
 make ci       # what CI runs: tidy check, vet, lint, race tests, coverage, govulncheck, build
-make test-db  # storage and acceptance tests on SQLite, PostgreSQL, MySQL, MinIO and Mailpit
+make test-db  # storage and acceptance tests on SQLite, PostgreSQL, MySQL, MinIO, OpenBao and Mailpit
 make fmt      # gofumpt and goimports
 make dss      # validate seals with EU DSS in Docker (slow on first run; also run weekly in CI)
 ```
 
-Changes to `storage/` or `internal/service/` must pass `make test-db`, and changes to `internal/seal/` must pass `make dss`. Lint findings are fixed, not suppressed. A remaining `//nolint` names its linter and gives a reason. New packages or imports between packages need an entry in `internal/arch` ([docs/architecture.md](docs/architecture.md#dependency-rules)).
+`make test-db` runs the end-to-end signing flow on every database with the OpenBao Transit key and real SMTP to Mailpit. If ports 1025 or 8025 are taken, use `make test-db MAILPIT_PORT=18025 MAILPIT_SMTP_PORT=11025`. `make dss` seals with a development key; prefix it with `INKLESS_TEST_SIGNING_KEY=<key URL>` (and `VAULT_TOKEN` for Transit) to validate a seal made by a key provider.
+
+Changes to `storage/`, `internal/service/` or `internal/signer/` must pass `make test-db`, and changes to `internal/seal/` must pass `make dss`. Lint findings are fixed, not suppressed. A remaining `//nolint` names its linter and gives a reason. New packages or imports between packages need an entry in `internal/arch` ([docs/architecture.md](docs/architecture.md#dependency-rules)).
 
 By contributing you agree that your contribution is licensed under the Apache License 2.0.

@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -68,22 +67,25 @@ func ecKey(t *testing.T) *ecdsa.PrivateKey {
 	return k
 }
 
-// TestProductionKeys sets up production keys with the CLI against a fake
-// KMS key and completes a request with them.
+// TestProductionKeys sets up production keys with the CLI for a key file and
+// completes a request with them.
 func TestProductionKeys(t *testing.T) {
 	ctx := context.Background()
 	url := database(t)
 	dir := t.TempDir()
-	kms := ecKey(t)
-	openKMS = func(context.Context, string) (crypto.Signer, error) { return kms, nil }
-	t.Cleanup(func() { openKMS = nil })
+	key := ecKey(t)
+	keyPEM, err := signer.KeyPEM(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyURL := "file:" + write(t, dir, "seal.key", keyPEM)
 
 	root := filepath.Join(dir, "root.key")
 	list := filepath.Join(dir, "keys.json")
 	tp := strings.TrimSpace(cli(t, "keys", "root", "-out", root))
-	cli(t, "keys", "add", "-root", root, "-list", list, "-kid", "prod-1", "-kms", "synthetic-key")
+	cli(t, "keys", "add", "-root", root, "-list", list, "-kid", "prod-1", "-key", keyURL)
 
-	blk, _ := pem.Decode([]byte(cli(t, "keys", "csr", "-kms", "synthetic-key", "-cn", "Synthetic Seal")))
+	blk, _ := pem.Decode([]byte(cli(t, "keys", "csr", "-key", keyURL, "-cn", "Synthetic Seal")))
 	csr, err := x509.ParseCertificateRequest(blk.Bytes)
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +128,7 @@ func TestProductionKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys, err := signer.Production(ctx, st, kms)
+	keys, err := signer.Production(ctx, st, key)
 	if cerr := st.Close(); cerr != nil {
 		t.Fatal(cerr)
 	}
@@ -134,7 +136,7 @@ func TestProductionKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, perr := signer.Production(ctx, mustStore(t), ecKey(t)); perr == nil {
-		t.Fatal("accepted a KMS key that is not published")
+		t.Fatal("accepted a signing key that is not published")
 	}
 	env, err := testenv.StartWith(ctx, url, keys, pki.TSA)
 	if err != nil {

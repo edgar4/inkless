@@ -12,7 +12,7 @@ flowchart LR
   App[Your application] -->|API, webhooks| Inkless
   Signer((Signer)) -->|link, email code, consent| Inkless
   Inkless --> DB[(SQLite, PostgreSQL or MySQL)]
-  Inkless -->|sign| KMS[AWS KMS]
+  Inkless -->|sign| KMS[Key provider: OpenBao, Vault, AWS KMS or file]
   Inkless -->|timestamp| TSA[TSA]
   Inkless --> Out[final.pdf + evidence.zip]
   Out -.->|offline| Verify[inkless verify]
@@ -45,7 +45,7 @@ inkless serve                                    # dev mode: http://127.0.0.1:80
 inkless apps create -name "My App" -origin http://localhost:3000 -webhook-url http://localhost:3000/hooks
 ```
 
-Production needs `INKLESS_PUBLIC_URL` (https), `INKLESS_KMS_KEY`, `INKLESS_SMTP_URL` and `INKLESS_TSA_URL`. Set `INKLESS_DATABASE_URL` for PostgreSQL or MySQL and `INKLESS_BLOB_URL` for S3 (documents are stored on local disk by default). There is no config file. [Production setup](docs/production.md) walks through getting each prerequisite and running behind TLS. The full table and the key setup are in [operations](docs/operations.md) and [key management](docs/key-management.md).
+Production needs `INKLESS_PUBLIC_URL` (https), `INKLESS_SIGNING_KEY` (an OpenBao or Vault Transit key, an AWS KMS key or a key file), `INKLESS_SMTP_URL` and `INKLESS_TSA_URL`. Set `INKLESS_DATABASE_URL` for PostgreSQL or MySQL and `INKLESS_BLOB_URL` for S3 (documents are stored on local disk by default). There is no config file. [Production setup](docs/production.md) walks through getting each prerequisite and running behind TLS. The full table and the key setup are in [operations](docs/operations.md) and [key management](docs/key-management.md).
 
 Verify a package offline, here the committed synthetic fixture:
 
@@ -73,9 +73,9 @@ To sign several PDFs as one document, `c.UploadDocuments(ctx, [][]byte{a, b}, ke
 | Page | Contents |
 |---|---|
 | [integration.md](docs/integration.md) | API flow, idempotency, webhooks, reconciliation, Go client, contract changes |
-| [production.md](docs/production.md) | Production setup step by step: KMS, keys, CA, TSA, SMTP and DNS, database, Docker Compose with Caddy |
+| [production.md](docs/production.md) | Production setup step by step: signing key, root key, CA, TSA, SMTP and DNS, database, Docker Compose with Caddy |
 | [operations.md](docs/operations.md) | Configuration, Docker, deployment, storage drivers, limits, retention |
-| [key-management.md](docs/key-management.md) | Root key, KMS key, seal certificate, rotation, compromise |
+| [key-management.md](docs/key-management.md) | Root key, signing key providers, seal certificate, rotation, compromise |
 | [verification.md](docs/verification.md) | `inkless verify`, trust inputs, each check |
 | [evidence-format.md](docs/evidence-format.md) | `evidence.zip` layout, canonical JSON, JWS, key list |
 | [threat-model.md](docs/threat-model.md) | Guarantees, threats, mitigations, residual risks |

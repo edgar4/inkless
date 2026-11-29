@@ -12,13 +12,13 @@ For operators running Inkless. This page covers configuration, built-in limits, 
 | `INKLESS_BLOB_URL` | `file:blobs` (`/data/blobs` in the Docker image) | `s3://bucket[/prefix]?region=...` for more than one instance; `file:` is for a single instance |
 | `INKLESS_ADDR` | `127.0.0.1:8080` in development mode, else `:8080` | |
 | `INKLESS_PUBLIC_URL` | `http://<listen host>:<port>` (`localhost` for an unspecified host) | required, `https://` |
-| `INKLESS_KMS_KEY` | unset: development keys | required: AWS KMS key id or ARN (`ECC_NIST_P256`) |
+| `INKLESS_SIGNING_KEY` | unset: development keys | required: a P-256 key URL, `transit://host:8200/transit/seal`, `awskms:alias/inkless` or `file:/run/secrets/seal.key` ([key-management.md](key-management.md#key-providers)) |
 | `INKLESS_SMTP_URL` | unset: log mailer | required: `smtp://user:pass@host:587?from=address` (STARTTLS) or `smtps://` |
 | `INKLESS_TSA_URL` | built-in test TSA | required: `https://` RFC 3161 TSA URL |
 | `INKLESS_TRUST_PROXY` | `false` | `true` behind a reverse proxy that appends to `X-Forwarded-For` (any `strconv.ParseBool` value; anything else is an error) |
 
-- **Development mode** applies when `INKLESS_KMS_KEY` is unset and the public URL host is `localhost`, `127.0.0.1`, `::1`, `*.localhost` or `*.test`. It uses synthetic keys generated on first start and stored in the database, a test TSA served at `/dev/tsa`, and, unless `INKLESS_SMTP_URL` is set, a mailer that logs each code with a masked recipient. Webhooks may target loopback addresses. Any other public URL is production: `serve` refuses to start without the three production variables and an https URL.
-- **AWS**: credentials and region come from the AWS SDK default chain (`AWS_REGION`, `AWS_PROFILE`, environment keys, or an instance or task role). The service needs `kms:Sign` and `kms:GetPublicKey` on its key.
+- **Development mode** applies when `INKLESS_SIGNING_KEY` is unset and the public URL host is `localhost`, `127.0.0.1`, `::1`, `*.localhost` or `*.test`. It uses synthetic keys generated on first start and stored in the database, a test TSA served at `/dev/tsa`, and, unless `INKLESS_SMTP_URL` is set, a mailer that logs each code with a masked recipient. Webhooks may target loopback addresses. Any other public URL is production: `serve` refuses to start without the three production variables and an https URL.
+- **AWS**: credentials and region come from the AWS SDK default chain (`AWS_REGION`, `AWS_PROFILE`, environment keys, or an instance or task role), for `awskms:` keys and `s3://` blobs.
 - **SMTP**: `smtp://` requires STARTTLS and `smtps://` uses implicit TLS (default ports 587 and 465), at TLS 1.2 or later. Plain text is allowed only to a loopback relay, or to any relay in development mode (for example Mailpit in docker compose). Credentials are never sent without TLS. Without `from=`, mail comes from `inkless@<public host>`.
 - **Secret**: the secret that hashes signing codes is generated on first start and stored in the database.
 - **CLI**: `inkless apps ...` and `inkless keys publish|trust` read `INKLESS_DATABASE_URL` and act on the same database. They do not touch documents, so they need no `INKLESS_BLOB_URL`. `inkless api ...` instead calls a running server at `INKLESS_API_URL` (default `http://127.0.0.1:8080`) with an application's `INKLESS_API_KEY` ([integration.md](integration.md#cli)).
@@ -50,7 +50,7 @@ Applications are managed with `inkless apps create|list|update|rotate-key|rotate
 [production.md](production.md) walks through these steps with commands, including where to get each prerequisite.
 
 1. Pick the storage. SQLite for a single instance, PostgreSQL or MySQL for several.
-2. Set up keys ([key-management.md](key-management.md)): offline root key, KMS key, key list, seal certificate, and `inkless keys publish`.
+2. Set up keys ([key-management.md](key-management.md)): offline root key, signing key, key list, seal certificate, and `inkless keys publish`.
 3. Create applications with `inkless apps create`.
 4. Run `inkless serve` with the production variables behind a TLS-terminating proxy. Set `INKLESS_TRUST_PROXY=true` only if the proxy appends the client address to `X-Forwarded-For` or replaces the header with it, and clients cannot reach `serve` directly.
 5. Publish the verifier trust data (`inkless keys trust -out DIR`) through a channel other than the service itself.
@@ -78,18 +78,18 @@ The image:
 
 ```bash
 docker run -d --read-only --tmpfs /tmp -v inkless-data:/data -p 8080:8080 \
-  -e INKLESS_PUBLIC_URL=https://sign.example.test -e INKLESS_KMS_KEY=... -e INKLESS_SMTP_URL=... -e INKLESS_TSA_URL=... \
+  -e INKLESS_PUBLIC_URL=https://sign.example.test -e INKLESS_SIGNING_KEY=... -e INKLESS_SMTP_URL=... -e INKLESS_TSA_URL=... \
   ghcr.io/edgar4/inkless:<version>
 ```
 
-`docker-compose.yml` runs the development stack with no configuration: SQLite and blobs in a volume, read-only root, all capabilities dropped, published on 127.0.0.1 only. Mail goes to Mailpit, whose inbox is at http://localhost:8025 (SMTP on 127.0.0.1:1025). Optional profiles:
+`docker-compose.yml` runs the development stack with no configuration: SQLite and blobs in a volume, read-only root, all capabilities dropped, published on 127.0.0.1 only. Mail goes to Mailpit, whose inbox is at http://localhost:8025 (SMTP on 127.0.0.1:1025; set `MAILPIT_PORT` and `MAILPIT_SMTP_PORT` to move them). Optional profiles:
 
 | Profile | Adds | Use with |
 |---|---|---|
 | `postgres` | PostgreSQL 17 | `INKLESS_DATABASE_URL='postgres://postgres@postgres:5432/postgres?sslmode=disable'` |
 | `mysql` | MySQL 8.4 | `INKLESS_DATABASE_URL='mysql://root@mysql:3306/inkless'` |
 | `s3` | MinIO on 127.0.0.1:19000 with the bucket `inkless-test` | `INKLESS_BLOB_URL='s3://inkless-test?region=us-east-1&endpoint=http://minio:9000&path_style=true'`, `AWS_ACCESS_KEY_ID=inkless-dev`, `AWS_SECRET_ACCESS_KEY=inkless-dev-secret` |
-| `test` | PostgreSQL, MySQL, MinIO and Mailpit on 127.0.0.1 for `make test-db`, where the end-to-end test reads signing codes through Mailpit's API | |
+| `test` | PostgreSQL, MySQL, MinIO, OpenBao (127.0.0.1:18200, Transit key `inkless-test`, token `inkless-dev-token`) and Mailpit on 127.0.0.1 for `make test-db`, where the end-to-end test seals with the OpenBao key and reads signing codes through Mailpit's API | |
 
 For example: `INKLESS_DATABASE_URL='postgres://postgres@postgres:5432/postgres?sslmode=disable' docker compose --profile postgres up`. `make docker-build`, `make docker-run` and `make docker-scan` (Trivy, failing on high or critical findings) wrap the image commands.
 
