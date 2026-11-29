@@ -35,7 +35,7 @@ const cookieName = "inkless_ceremony"
 type Options struct {
 	// Secure marks the ceremony cookie Secure (HTTPS deployments).
 	Secure bool
-	// TrustProxy takes the client IP from the first X-Forwarded-For entry.
+	// TrustProxy takes the client IP from the right-most X-Forwarded-For entry.
 	TrustProxy bool
 }
 

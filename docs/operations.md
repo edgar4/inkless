@@ -47,10 +47,12 @@ Applications are managed with `inkless apps create|list|update|rotate-key|rotate
 
 ## Deployment
 
+[production.md](production.md) walks through these steps with commands, including where to get each prerequisite.
+
 1. Pick the storage. SQLite for a single instance, PostgreSQL or MySQL for several.
 2. Set up keys ([key-management.md](key-management.md)): offline root key, KMS key, key list, seal certificate, and `inkless keys publish`.
 3. Create applications with `inkless apps create`.
-4. Run `inkless serve` with the production variables behind a TLS-terminating proxy. Set `INKLESS_TRUST_PROXY=true` only if the proxy overwrites `X-Forwarded-For`.
+4. Run `inkless serve` with the production variables behind a TLS-terminating proxy. Set `INKLESS_TRUST_PROXY=true` only if the proxy appends the client address to `X-Forwarded-For` or replaces the header with it, and clients cannot reach `serve` directly.
 5. Publish the verifier trust data (`inkless keys trust -out DIR`) through a channel other than the service itself.
 
 `GET /healthz` returns 200 when the process is serving. `serve` logs JSON to stderr, with a request id per HTTP request, and drains in-flight requests and background jobs on SIGTERM.
