@@ -174,7 +174,7 @@ func run(ctx context.Context, driver, out string, logf func(string, ...any)) err
 	}
 	logf("artifacts verified")
 	if out != "" {
-		if err = write(out, pki, final, pkg); err != nil {
+		if err := write(out, pki, final, pkg); err != nil {
 			return err
 		}
 	}
