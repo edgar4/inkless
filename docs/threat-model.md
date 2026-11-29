@@ -72,7 +72,7 @@ The checks do **not** show that the person at the keyboard was the named person.
 - **TSA trust.** A compromised or misissuing TSA can attest wrong times.
 - **One key for seal and evidence** (ADR 0008). Its compromise affects both.
 - **PDF parsing dependency.** The `digitorus/pdf` and pdfsign libraries are trusted. The structural pre-scan guards known hang patterns but cannot exclude every parser bug. It is also strict: it rejects some valid but unusual PDFs (for example object streams with filters other than Flate).
-- **PAdES validation.** The seal follows PAdES baseline B-T but has not been validated with the EU DSS validator (ADR 0007).
+- **PAdES level.** The seal is PAdES baseline B-T, validated with EU DSS (ADR 0007). It embeds no revocation data (B-LT), so long-term validation relies on the CA keeping revocation information available ([ADR 0002](adr/0002-pades-level.md)).
 - **Data at rest.** Webhook secrets are stored in plain text, because the service must use them as HMAC keys. A database leak exposes them, the stored documents and personal data; rotate the secrets after one. Idempotency records keep API responses for 24 hours, including session URLs, which expire after 10 minutes and still need the email code.
 - **No retention jobs.** Personal data stays until the operator deletes it ([operations.md](operations.md#retention)).
 - **No API rate limiting.** API keys are 256-bit random values, so guessing them is not practical, but a valid key can still generate load. Put a rate limit at the proxy if integrators are not fully trusted.

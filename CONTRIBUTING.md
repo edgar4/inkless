@@ -16,8 +16,9 @@ Issues and pull requests are welcome. For anything larger than a fix, open an is
 make ci       # what CI runs: tidy check, vet, lint, race tests, coverage, govulncheck, build
 make test-db  # storage and acceptance tests on SQLite, PostgreSQL and MySQL
 make fmt      # gofumpt and goimports
+make dss      # validate seals with EU DSS in Docker (slow on first run; also run weekly in CI)
 ```
 
-Changes to `storage/` or `internal/service/` must pass `make test-db`. Lint findings are fixed, not suppressed. A remaining `//nolint` names its linter and gives a reason. New packages or imports between packages need an entry in `internal/arch` ([docs/architecture.md](docs/architecture.md#dependency-rules)).
+Changes to `storage/` or `internal/service/` must pass `make test-db`, and changes to `internal/seal/` must pass `make dss`. Lint findings are fixed, not suppressed. A remaining `//nolint` names its linter and gives a reason. New packages or imports between packages need an entry in `internal/arch` ([docs/architecture.md](docs/architecture.md#dependency-rules)).
 
 By contributing you agree that your contribution is licensed under the Apache License 2.0.

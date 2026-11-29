@@ -19,10 +19,22 @@ Reason: pdfsign controls the CMS it writes, and the `digitorus/pkcs7` version fi
 - `internal/seal` tests (ECDSA and RSA): exactly one `ETSI.CAdES.detached`, no `adbe.pkcs7.detached`, signed attribute OIDs are exactly the three above, the only unsigned attribute is signature-time-stamp, `/M` present, byte range covers the whole file, final PDF starts with the original bytes, two pages.
 - pdfsign's verifier accepts the ECDSA seal: signature valid, trusted, timestamp valid and trusted.
 - `qpdf --check` passes. `pdfsig` reports "ETSI.CAdES.detached", "Total document signed", "Signature is Valid".
-- `verify/` does not inspect the SubFilter, so it accepts both. The committed fixture still uses the old SubFilter and still verifies.
+- `verify/` does not inspect the SubFilter, so it accepts both. The rc.1 compatibility fixture (`testdata/compat/v0.1.0-rc.1`) uses the old SubFilter and still verifies.
+- EU DSS (below).
+
+## EU DSS validation
+
+`make dss` (and the weekly `dss` workflow, also runnable by hand) builds the European Commission's DSS demonstration webapp 6.5.1 from its tagged source (`esig/dss-demonstrations`, commit `3c79488`) and validates two seals through its REST API: the committed fixture and a fresh `examples/e2e` run. The development seal and TSA roots are configured as trust anchors. DSS's default validation policy is used with one change: revocation data availability is a warning instead of a failure, because the development CAs publish no CRL or OCSP. A production CA does, and DSS then fetches it.
+
+Result on 2026-11-29, both files:
+
+- Signature format `PAdES-BASELINE-T`, indication `TOTAL_PASSED`.
+- Signature timestamp `PASSED`. The best signature time is the TSA's `genTime`, so DSS uses the timestamp as proof of existence.
+- Remaining warnings: no authority information access, revocation information access or revocation data in the development certificates.
+- Qualification: not qualified, because the development CAs are not on an EU trusted list (expected; see [key-management.md](../key-management.md#seal-certificate)).
+
+No change to the seal was needed. A modified byte in the signed range gives `TOTAL_FAILED` / `HASH_FAILURE`, so the check fails closed. Without trust anchors, DSS reports `INDETERMINATE` / `NO_CERTIFICATE_CHAIN_FOUND` and "key size unknown", which is what any verifier sees for a private CA it has not been given.
 
 ## Gap
 
-Production seals with ECDSA P-256 ([ADR 0008](0008-one-kms-key.md)); the ECDSA path is verified cryptographically in tests and by pdfsig.
-
-The EU DSS validator was not run (not available locally). Strict-baseline classification by DSS is unconfirmed; run it on a sealed file before v0.1.0. The RSA path is checked structurally, not cryptographically, by the tests.
+Production seals with ECDSA P-256 ([ADR 0008](0008-one-kms-key.md)); the ECDSA path is verified cryptographically in tests, by pdfsig and by DSS. The RSA path is checked structurally, not cryptographically, by the tests.

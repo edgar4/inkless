@@ -6,18 +6,23 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/edgar4/inkless/client"
+	"github.com/edgar4/inkless/internal/devpki"
 	"github.com/edgar4/inkless/internal/fixture"
 	"github.com/edgar4/inkless/internal/service"
+	"github.com/edgar4/inkless/internal/signer"
 	"github.com/edgar4/inkless/internal/testenv"
 	"github.com/edgar4/inkless/verify"
 )
@@ -25,7 +30,9 @@ import (
 const returnURL = "https://app.example.test/after-signing"
 
 func main() {
-	if err := run(context.Background(), "sqlite", log.Printf); err != nil {
+	out := flag.String("out", "", "directory to write final.pdf, evidence.zip and the trust anchors to")
+	flag.Parse()
+	if err := run(context.Background(), "sqlite", *out, log.Printf); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -57,7 +64,7 @@ func (rc *receiver) snapshot() ([]client.Event, []error) {
 	return append([]client.Event(nil), rc.events...), append([]error(nil), rc.errs...)
 }
 
-func run(ctx context.Context, driver string, logf func(string, ...any)) error {
+func run(ctx context.Context, driver, out string, logf func(string, ...any)) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	dbURL, dropDB, err := testenv.Database(ctx, driver)
@@ -65,7 +72,15 @@ func run(ctx context.Context, driver string, logf func(string, ...any)) error {
 		return err
 	}
 	defer dropDB()
-	env, err := testenv.Start(ctx, dbURL)
+	pki, err := devpki.New(time.Now())
+	if err != nil {
+		return fmt.Errorf("dev pki: %w", err)
+	}
+	keys, err := signer.DevKeys(pki, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("dev keys: %w", err)
+	}
+	env, err := testenv.StartWith(ctx, dbURL, keys, pki.TSA)
 	if err != nil {
 		return err
 	}
@@ -158,6 +173,11 @@ func run(ctx context.Context, driver string, logf func(string, ...any)) error {
 		}
 	}
 	logf("artifacts verified")
+	if out != "" {
+		if err = write(out, pki, final, pkg); err != nil {
+			return err
+		}
+	}
 
 	var events []client.Event
 	for {
@@ -182,6 +202,18 @@ func run(ctx context.Context, driver string, logf func(string, ...any)) error {
 		return errors.New("request.completed arrived before artifacts were ready")
 	}
 	logf("%d webhooks received in order", len(events))
+	return nil
+}
+
+func write(dir string, pki *devpki.Set, final, pkg []byte) error {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("create output directory: %w", err)
+	}
+	for name, b := range map[string][]byte{"final.pdf": final, "evidence.zip": pkg, "seal-ca.pem": signer.CertPEM(pki.SealRoot.Cert), "tsa-ca.pem": signer.CertPEM(pki.TSARoot.Cert)} {
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			return fmt.Errorf("write %s: %w", name, err)
+		}
+	}
 	return nil
 }
 

@@ -12,7 +12,7 @@ TEST_POSTGRES_URL ?= postgres://postgres@127.0.0.1:15432/postgres?sslmode=disabl
 TEST_MYSQL_URL ?= mysql://root@127.0.0.1:13306/
 
 .DEFAULT_GOAL := help
-.PHONY: help build fmt fmt-check vet lint test test-race test-db e2e cover vuln tidy-check fixtures run docker-build docker-run docker-scan ci
+.PHONY: help build fmt fmt-check vet lint test test-race test-db e2e cover vuln tidy-check fixtures run docker-build docker-run docker-scan dss ci
 
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-13s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -71,5 +71,8 @@ docker-run: ## Run the image with docker compose (development mode, SQLite)
 docker-scan: docker-build ## Fail on HIGH or CRITICAL vulnerabilities in the image
 	mkdir -p tmp/trivy/tmp
 	$(TRIVY) image --exit-code 1 --severity HIGH,CRITICAL --no-progress $(IMAGE)
+
+dss: ## Validate seals with the EU DSS webapp in Docker (slow; builds DSS on first run)
+	GO="$(GO)" scripts/dss.sh
 
 ci: tidy-check fmt-check vet lint test-race cover vuln build docker-scan ## Run every check CI runs except test-db

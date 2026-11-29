@@ -49,7 +49,7 @@ var allowed = map[string][]string{
 	"cmd/inkless":         {"evidence", "internal/ceremony", "internal/mail", "internal/server", "internal/service", "internal/signer", "internal/signer/awskms", "storage", "storage/mysql", "storage/postgres", "storage/sqlite", "verify"},
 	"cmd/inkless-fixture": {"internal/devpki", "internal/fixture"},
 	"examples/client":     {"client"},
-	"examples/e2e":        {"client", "internal/fixture", "internal/service", "internal/testenv", "verify"},
+	"examples/e2e":        {"client", "internal/devpki", "internal/fixture", "internal/service", "internal/signer", "internal/testenv", "verify"},
 }
 
 func TestLayering(t *testing.T) {
