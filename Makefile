@@ -7,10 +7,14 @@ IMAGE ?= inkless:dev
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -buildid= -X main.version=$(VERSION)
 COVER_MIN := 74
-DB_UP ?= docker compose --profile test up -d --wait postgres mysql minio mailpit
+DB_UP ?= docker compose --profile test up -d --wait postgres mysql minio openbao mailpit
 TEST_POSTGRES_URL ?= postgres://postgres@127.0.0.1:15432/postgres?sslmode=disable
 TEST_MYSQL_URL ?= mysql://root@127.0.0.1:13306/
 TEST_S3_URL ?= s3://inkless-test?region=us-east-1&endpoint=http://127.0.0.1:19000&path_style=true
+TEST_TRANSIT_URL ?= transit+http://127.0.0.1:18200/transit/inkless-test
+MAILPIT_PORT ?= 8025
+MAILPIT_SMTP_PORT ?= 1025
+export MAILPIT_PORT MAILPIT_SMTP_PORT
 
 .DEFAULT_GOAL := help
 .PHONY: help build fmt fmt-check vet lint test test-race test-db e2e cover vuln tidy-check fixtures run docker-build docker-run docker-scan dss ci
@@ -39,9 +43,9 @@ test: ## Run unit and acceptance tests on SQLite
 test-race: ## Run tests with the race detector on SQLite
 	$(GO) test -race ./...
 
-test-db: ## Run tests on SQLite, PostgreSQL, MySQL, MinIO and Mailpit (starts them with docker compose)
+test-db: ## Run tests on SQLite, PostgreSQL, MySQL, MinIO, OpenBao and Mailpit (starts them with docker compose)
 	$(DB_UP)
-	INKLESS_TEST_POSTGRES_URL='$(TEST_POSTGRES_URL)' INKLESS_TEST_MYSQL_URL='$(TEST_MYSQL_URL)' INKLESS_TEST_S3_URL='$(TEST_S3_URL)' INKLESS_TEST_SMTP_URL=smtp://127.0.0.1:1025 INKLESS_TEST_MAILPIT_URL=http://127.0.0.1:8025 AWS_ACCESS_KEY_ID=inkless-dev AWS_SECRET_ACCESS_KEY=inkless-dev-secret $(GO) test -race ./...
+	INKLESS_TEST_POSTGRES_URL='$(TEST_POSTGRES_URL)' INKLESS_TEST_MYSQL_URL='$(TEST_MYSQL_URL)' INKLESS_TEST_S3_URL='$(TEST_S3_URL)' INKLESS_TEST_TRANSIT_URL='$(TEST_TRANSIT_URL)' INKLESS_TEST_SIGNING_KEY='$(TEST_TRANSIT_URL)' VAULT_TOKEN=inkless-dev-token INKLESS_TEST_SMTP_URL=smtp://127.0.0.1:$(MAILPIT_SMTP_PORT) INKLESS_TEST_MAILPIT_URL=http://127.0.0.1:$(MAILPIT_PORT) AWS_ACCESS_KEY_ID=inkless-dev AWS_SECRET_ACCESS_KEY=inkless-dev-secret $(GO) test -race ./...
 
 e2e: ## Run the end-to-end example
 	$(GO) run ./examples/e2e

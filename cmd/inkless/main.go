@@ -28,9 +28,9 @@ const usage = `usage:
   inkless apps rotate-key APP_ID
   inkless apps rotate-secret [-overlap 24h] APP_ID
   inkless keys root -out root.key
-  inkless keys add -root root.key -list keys.json -kid KID (-kms KEY_ID | -public pub.pem) [-overlap 24h]
+  inkless keys add -root root.key -list keys.json -kid KID (-key URL | -public pub.pem) [-overlap 24h]
   inkless keys compromise -root root.key -list keys.json -kid KID [-at RFC3339]
-  inkless keys csr -kms KEY_ID -cn NAME
+  inkless keys csr -key URL -cn NAME
   inkless keys publish [-list keys.json] [-chain seal-chain.pem] [-seal-ca FILE] [-tsa-ca FILE]
   inkless keys trust -out DIR
   inkless api get REQUEST_ID

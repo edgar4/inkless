@@ -46,12 +46,18 @@ type Set struct {
 	// KeyListRoot signs key lists; verifiers pin its thumbprint.
 	KeyListRoot *ecdsa.PrivateKey
 	// EvidenceKey signs evidence. It is the same key as Seal.Key, as in production.
-	EvidenceKey *ecdsa.PrivateKey
+	EvidenceKey crypto.Signer
 }
 
 // New creates a full development PKI valid from now-1h for one year.
 // Every key is P-256, as in production (ADR 0008).
 func New(now time.Time) (*Set, error) {
+	return NewWithSealKey(now, nil)
+}
+
+// NewWithSealKey is New with sealKey as the seal and evidence key, or a new
+// key if it is nil.
+func NewWithSealKey(now time.Time, sealKey crypto.Signer) (*Set, error) {
 	var s Set
 	var err error
 	nb, na := now.Add(-time.Hour), now.AddDate(1, 0, 0)
@@ -59,9 +65,10 @@ func New(now time.Time) (*Set, error) {
 	if s.SealRoot, err = newCA("Inkless Dev Seal Root (synthetic)", nb, na); err != nil {
 		return nil, err
 	}
-	sealKey, err := newKey()
-	if err != nil {
-		return nil, err
+	if sealKey == nil {
+		if sealKey, err = newKey(); err != nil {
+			return nil, err
+		}
 	}
 	if s.Seal, err = issue(s.SealRoot, sealKey, &x509.Certificate{
 		Subject:            pkix.Name{CommonName: "Inkless Dev Seal (synthetic)", Organization: []string{"Inkless development"}},

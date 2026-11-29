@@ -91,7 +91,7 @@ func keysAdd(ctx context.Context, args []string, stderr io.Writer) error {
 	listFile := fs.String("list", "", "")
 	kid := fs.String("kid", "", "")
 	pubFile := fs.String("public", "", "")
-	kmsKey := fs.String("kms", "", "")
+	keyURL := fs.String("key", "", "")
 	overlap := fs.Duration("overlap", 24*time.Hour, "")
 	if err := parseFlags(fs, args, 0); err != nil {
 		return err
@@ -100,7 +100,7 @@ func keysAdd(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	pub, err := publicKey(ctx, *pubFile, *kmsKey)
+	pub, err := publicKey(ctx, *pubFile, *keyURL)
 	if err != nil {
 		return err
 	}
@@ -158,17 +158,17 @@ func loadRootAndList(rootFile, listFile, kid string, listOptional bool) (root cr
 
 func keysCSR(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("keys csr", stderr)
-	kmsKey := fs.String("kms", "", "")
+	keyURL := fs.String("key", "", "")
 	cn := fs.String("cn", "", "")
 	if err := parseFlags(fs, args, 0); err != nil {
 		return err
 	}
-	if *kmsKey == "" || *cn == "" {
-		return usageError("-kms and -cn are required")
+	if *keyURL == "" || *cn == "" {
+		return usageError("-key and -cn are required")
 	}
-	k, err := openKMS(ctx, *kmsKey)
+	k, err := signer.OpenKey(ctx, *keyURL)
 	if err != nil {
-		return fmt.Errorf("open kms key: %w", err)
+		return fmt.Errorf("open signing key: %w", err)
 	}
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: *cn}}, k)
 	if err != nil {
@@ -252,14 +252,14 @@ func writePublic(path string, b []byte) error {
 	return nil
 }
 
-func publicKey(ctx context.Context, pubFile, kmsKey string) (crypto.PublicKey, error) {
+func publicKey(ctx context.Context, pubFile, keyURL string) (crypto.PublicKey, error) {
 	switch {
-	case (pubFile == "") == (kmsKey == ""):
-		return nil, usageError("give exactly one of -public and -kms")
-	case kmsKey != "":
-		k, err := openKMS(ctx, kmsKey)
+	case (pubFile == "") == (keyURL == ""):
+		return nil, usageError("give exactly one of -public and -key")
+	case keyURL != "":
+		k, err := signer.OpenKey(ctx, keyURL)
 		if err != nil {
-			return nil, fmt.Errorf("open kms key: %w", err)
+			return nil, fmt.Errorf("open signing key: %w", err)
 		}
 		return k.Public(), nil
 	}

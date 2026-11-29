@@ -1,6 +1,6 @@
 # ADR 0008: One P-256 KMS key for seal and evidence
 
-Status: accepted, date 2026-11-28. Supersedes the seal key type in [ADR 0003](0003-key-types.md).
+Status: accepted, date 2026-11-28. Supersedes the seal key type in [ADR 0003](0003-key-types.md). Amended by [ADR 0011](0011-key-providers.md): the key may come from any key provider.
 
 ## Decision
 

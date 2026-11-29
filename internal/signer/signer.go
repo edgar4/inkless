@@ -1,6 +1,6 @@
 // Package signer holds the service's signing keys behind crypto.Signer and
-// the public key material it publishes. Production keys live in a KMS;
-// development keys are generated on first start and stored in the database.
+// the public key material it publishes. Production keys come from a key
+// provider selected by URL scheme (OpenKey); development keys are generated on first start and stored in the database.
 package signer
 
 import (
@@ -143,7 +143,7 @@ func Publish(ctx context.Context, st storage.Store, p *Published) error {
 	})
 }
 
-// Production loads keys for a KMS-backed signer k: the published seal
+// Production loads keys for the production signer k: the published seal
 // certificate and a key-list entry valid now must both be for k's public key.
 // The same key seals PDFs and signs evidence.
 func Production(ctx context.Context, st storage.Store, k crypto.Signer) (*Keys, error) {
@@ -156,7 +156,7 @@ func Production(ctx context.Context, st storage.Store, k crypto.Signer) (*Keys, 
 		return nil, err
 	}
 	if !SamePublic(keys.SealChain[0].PublicKey, k.Public()) {
-		return nil, errors.New("the published seal certificate is not for the KMS key")
+		return nil, errors.New("the published seal certificate is not for the signing key")
 	}
 	kl, _, _ := evidence.ParseKeyList(p.KeyList)
 	for i := range kl.Keys {
@@ -165,7 +165,7 @@ func Production(ctx context.Context, st storage.Store, k crypto.Signer) (*Keys, 
 		}
 	}
 	if keys.EvidenceKID == "" {
-		return nil, errors.New("the published key list has no entry valid now for the KMS key")
+		return nil, errors.New("the published key list has no entry valid now for the signing key")
 	}
 	keys.Seal, keys.Evidence = k, k
 	return keys, nil

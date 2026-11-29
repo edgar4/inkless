@@ -18,14 +18,14 @@ Scope: Inkless v0.1, assurance level "email-verified simple electronic signature
 |---|---|---|
 | Integrating application | Asserting that its logged-in user is who it says | Proving control of the signer's email; anything after the session is issued |
 | Signer | Their own actions | Other signers' actions |
-| Inkless operator | Running the service and protecting its database and KMS access | Changing evidence without detection after it is timestamped |
+| Inkless operator | Running the service and protecting its database and signing key | Changing evidence without detection after it is timestamped |
 | TSA | Time | Anything else |
 | Verifier | Configuring trust anchors correctly | n/a |
 
 ## Assumptions
 
 - TLS terminates in front of Inkless, at a reverse proxy or load balancer, with a valid certificate for `INKLESS_PUBLIC_URL`. If `INKLESS_TRUST_PROXY=true`, that proxy appends the client address to `X-Forwarded-For`.
-- Only the service identity can use the KMS key, and only the operator can read or write the database.
+- Only the service can use the signing key, and only the operator can read or write the database.
 - The key-list root key is kept offline. Verifiers obtain `root.txt` through a channel other than the packages.
 
 ## Threats and mitigations
@@ -46,11 +46,11 @@ Scope: Inkless v0.1, assurance level "email-verified simple electronic signature
 | Spoofed client IP in evidence | `X-Forwarded-For` is used only with `INKLESS_TRUST_PROXY=true`. The right-most entry is taken and must parse as an IP; otherwise the socket address is used. |
 | Storage leak | API keys and signing codes are stored hashed. Documents, artifacts, personal data and webhook secrets are not encrypted by Inkless; encryption at rest is the database's, disk's and bucket's job ([operations.md](operations.md#document-storage)). Documents and artifacts live in the blob store, addressed by SHA-256 and verified on every read, so a swapped object is refused, not served. Store credentials come from the AWS chain, never from URLs. No document or personal data in URLs. |
 | Leaks through logs and errors | Logs carry ids, routes and outcomes, never emails, codes (outside development mode), tokens, secrets or document content. Unexpected errors return `500 internal` with no detail and are logged with a request id. |
-| Theft of the signing key | The key stays in AWS KMS and is usable only through the service identity's `kms:Sign`; KMS logs every use. The key list records rotation and `compromised_at`. Evidence and seals timestamped before a compromise still pass, and later ones fail ([key-management.md](key-management.md)). |
+| Theft of the signing key | With `transit:` or `awskms:` the key stays in OpenBao, Vault or AWS KMS, usable only through the service's token or IAM identity, and every use is logged there. A `file:` key can be copied by anyone who reads the host, its backups or its secrets store, and its use is not logged ([ADR 0011](adr/0011-key-providers.md)). The key list records rotation and `compromised_at`. Evidence and seals timestamped before a compromise still pass, and later ones fail ([key-management.md](key-management.md)). |
 | Operator tampering with evidence | Hash-chained events, a JWS over canonical evidence, an independent RFC 3161 timestamp over the JWS, and a seal over the final PDF. Any change after the timestamp is detected. |
 | Verifier misconfiguration | Trust anchors are explicit inputs. Missing anchors give `indeterminate`, never `passed`. The root is pinned by thumbprint. |
 | Key-list downgrade | Every list must be signed by the pinned root, and the newest `issued_at` wins. A verifier that supplies a newer list sees its compromise markings even if the package embeds an older one. |
-| Insecure deployment | A non-local public URL requires https, KMS, an https TSA and an SMTP relay with TLS, or `serve` refuses to start. Development keys cannot be selected for a non-local URL. Development mode listens on 127.0.0.1 by default. |
+| Insecure deployment | A non-local public URL requires https, a signing key, an https TSA and an SMTP relay with TLS, or `serve` refuses to start. Development keys cannot be selected for a non-local URL. Development mode listens on 127.0.0.1 by default. |
 | Supply chain | Dependencies are pinned by `go.sum`, tools by `tools/go.sum`, base images by digest, and CI actions by commit SHA. Release images are signed with cosign and carry an SBOM and a provenance attestation. CI runs govulncheck, gosec (in golangci-lint) and a Trivy image scan that fails on high or critical findings. Builds use `-trimpath`. |
 | Container escape and tampering | Distroless static image, non-root user, no shell. The root filesystem can be mounted read-only, with one data volume. The compose file drops all capabilities and sets `no-new-privileges`. |
 

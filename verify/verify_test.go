@@ -36,9 +36,6 @@ func build(t *testing.T, f fixture.Faults) *fixture.Fixture {
 	t.Helper()
 	pkiOnce.Do(func() {
 		pki, pkiErr = devpki.New(time.Now())
-		if pkiErr == nil {
-			pki.EvidenceKey = pki.Seal.Key.(*ecdsa.PrivateKey) //nolint:errcheck,forcetypeassert // devpki seal keys are ECDSA
-		}
 	})
 	if pkiErr != nil {
 		t.Fatal(pkiErr)
