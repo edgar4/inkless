@@ -134,7 +134,7 @@ func TestSendCodeRefundsFailedMail(t *testing.T) {
 		t.Fatal(err)
 	}
 	pdf := fixture.SyntheticPDF("Synthetic")
-	doc, err := s.CreateDocument(ctx, creds.ApplicationID, pdf, sha(pdf))
+	doc, err := s.CreateDocument(ctx, creds.ApplicationID, pdf, nil, sha(pdf))
 	if err != nil {
 		t.Fatal(err)
 	}

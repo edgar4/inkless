@@ -29,7 +29,7 @@ Applications are managed with `inkless apps create|list|update|rotate-key|rotate
 
 | Limit | Value |
 |---|---|
-| PDF upload | 20 MiB, 200 pages |
+| PDF upload | 20 MiB, 200 pages (for merged uploads: the whole body and the merged result) |
 | Signers per request | 10 |
 | `POST /v1/verify` | 64 MiB body, PDF limits on the PDF part, 30 seconds |
 | Session link | single use, 10 minutes |

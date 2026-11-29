@@ -59,6 +59,20 @@ func TestSuccess(t *testing.T) {
 			t.Fatalf("request: %+v", got)
 		}
 	})
+	t.Run("upload merged", func(t *testing.T) {
+		c, got := serve(t, 201, `{"id":"doc_1","sha256":"abc","size":3,"pages":2}`)
+		if _, err := c.UploadDocuments(ctx, [][]byte{[]byte("a"), []byte("b")}, "idem-1"); err != nil {
+			t.Fatal(err)
+		}
+		first := *got
+		if _, err := c.UploadDocuments(ctx, [][]byte{[]byte("a"), []byte("b")}, "idem-1"); err != nil {
+			t.Fatal(err)
+		}
+		if *got != first || !strings.HasPrefix(got.contentType, "multipart/form-data; boundary=") || got.sha != sha256Hex(got.body) ||
+			strings.Count(got.body, `name="pdf"`) != 2 {
+			t.Fatalf("request: %+v", got)
+		}
+	})
 	t.Run("create generates idempotency key", func(t *testing.T) {
 		c, got := serve(t, 201, `{"id":"req_1","state":"draft"}`)
 		r, err := c.CreateSigningRequest(ctx, client.CreateSigningRequest{DocumentID: "doc_1", Routing: client.RoutingParallel}, "")

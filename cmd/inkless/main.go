@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/edgar4/inkless/internal/pdf"
 	"github.com/edgar4/inkless/verify"
 )
 
@@ -19,6 +20,7 @@ const usage = `usage:
   inkless serve
   inkless version
   inkless healthcheck
+  inkless merge -out FILE FILE FILE...
   inkless verify [-root T] [-keys FILE]... [-seal-ca FILE] [-tsa-ca FILE] [-json] FILE
   inkless apps create -name NAME [-origin URL]... [-webhook-url URL] [-color #rrggbb]
   inkless apps list
@@ -42,6 +44,8 @@ verify checks an evidence package (.zip) or a sealed PDF:
   -tsa-ca FILE      PEM trust anchors for timestamp authorities
   -json             print the report as JSON
 Exit status: 0 when no check failed, 1 when any check failed, 2 on usage errors.
+
+merge concatenates PDFs in order into one that passes the upload checks.
 `
 
 const maxInput = 256 << 20
@@ -93,6 +97,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func dispatch(args []string, stdout, stderr io.Writer) error {
 	switch {
+	case len(args) > 0 && args[0] == "merge":
+		return runMerge(args[1:], stderr)
 	case len(args) > 0 && args[0] == "verify":
 		return runVerify(args[1:], stdout, stderr)
 	case len(args) == 1 && args[0] == "serve":
@@ -166,6 +172,30 @@ func runVerify(args []string, stdout, stderr io.Writer) error {
 	}
 	if r.Failed() {
 		return errCheckFailed
+	}
+	return nil
+}
+
+func runMerge(args []string, stderr io.Writer) error {
+	fs := newFlagSet("merge", stderr)
+	out := fs.String("out", "", "")
+	if err := fs.Parse(args); err != nil || *out == "" || fs.NArg() < 2 {
+		return errUsage
+	}
+	parts := make([][]byte, fs.NArg())
+	for i, path := range fs.Args() {
+		b, err := readFile(path)
+		if err != nil {
+			return err
+		}
+		parts[i] = b
+	}
+	b, _, err := pdf.Merge(parts, pdf.DefaultLimits)
+	if err != nil {
+		return fmt.Errorf("merge: %w", err)
+	}
+	if err := os.WriteFile(*out, b, 0o600); err != nil {
+		return fmt.Errorf("write %s: %w", *out, err)
 	}
 	return nil
 }
