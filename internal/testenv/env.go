@@ -12,12 +12,15 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/edgar4/inkless/blob"
+	_ "github.com/edgar4/inkless/blob/disk" // registers the file driver
 	"github.com/edgar4/inkless/client"
 	"github.com/edgar4/inkless/internal/devpki"
 	"github.com/edgar4/inkless/internal/fixture"
@@ -48,6 +51,7 @@ type Env struct {
 	srv, tsa *httptest.Server
 	cancel   func()
 	done     chan struct{}
+	blobDir  string
 }
 
 // Start runs Inkless against dbURL with fresh development keys. Background
@@ -71,12 +75,22 @@ func StartWith(ctx context.Context, dbURL string, keys *signer.Keys, tsa devpki.
 	if err != nil {
 		return nil, fmt.Errorf("testenv: open store: %w", err)
 	}
-	e := &Env{Mailer: &Mailer{}, Keys: keys, Store: st, Clock: &Clock{}, done: make(chan struct{})}
+	blobDir, err := os.MkdirTemp("", "inkless-blobs-")
+	if err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("testenv: create blob dir: %w", err)
+	}
+	blobs, err := blob.Open(ctx, "file:"+blobDir)
+	if err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("testenv: open blob store: %w", err)
+	}
+	e := &Env{Mailer: &Mailer{}, Keys: keys, Store: st, Clock: &Clock{}, done: make(chan struct{}), blobDir: blobDir}
 	e.tsa = httptest.NewServer(devpki.TSAHandler(tsa, time.Now))
 	e.srv = httptest.NewUnstartedServer(nil)
 	e.URL = "http://" + e.srv.Listener.Addr().String()
 	e.Service = service.New(st, service.Config{
-		BaseURL: e.URL, Secret: []byte(randHex()), Keys: keys, TSAURL: e.tsa.URL, Mailer: e.Mailer,
+		BaseURL: e.URL, Blobs: blobs, Secret: []byte(randHex()), Keys: keys, TSAURL: e.tsa.URL, Mailer: e.Mailer,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Development: true,
 	})
 	e.Service.Now = e.Clock.Now
@@ -154,6 +168,7 @@ func (e *Env) Close() {
 	e.srv.Close()
 	e.tsa.Close()
 	_ = e.Store.Close()
+	_ = os.RemoveAll(e.blobDir)
 }
 
 // VerifyOptions returns the trust configuration matching the env's keys.

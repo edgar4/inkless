@@ -658,20 +658,28 @@ func (t *txn) PruneIdempotency(ctx context.Context, before time.Time) error {
 
 //nolint:gocritic // hugeParam: signature fixed by storage.Tx
 func (t *txn) InsertArtifacts(ctx context.Context, a storage.Artifacts) error {
-	_, err := t.exec(ctx, t.s.d.InsertIgnore(`INSERT INTO artifacts (request_id, final_pdf, evidence, created_at) VALUES (?, ?, ?, ?)`),
-		a.RequestID, a.FinalPDF, a.Evidence, us(a.CreatedAt))
+	_, err := t.exec(ctx, t.s.d.InsertIgnore(`INSERT INTO artifacts (request_id, final_pdf, evidence, final_pdf_sha256, evidence_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?)`),
+		a.RequestID, a.FinalPDF, a.Evidence, nullIfEmpty(a.FinalPDFSHA256), nullIfEmpty(a.EvidenceSHA256), us(a.CreatedAt))
 	return err
 }
 
 func (t *txn) Artifacts(ctx context.Context, requestID string) (*storage.Artifacts, error) {
 	a := storage.Artifacts{RequestID: requestID}
 	var created int64
-	err := t.row(ctx, `SELECT final_pdf, evidence, created_at FROM artifacts WHERE request_id = ?`, requestID).Scan(&a.FinalPDF, &a.Evidence, &created)
+	err := t.row(ctx, `SELECT final_pdf, evidence, COALESCE(final_pdf_sha256, ''), COALESCE(evidence_sha256, ''), created_at FROM artifacts WHERE request_id = ?`, requestID).
+		Scan(&a.FinalPDF, &a.Evidence, &a.FinalPDFSHA256, &a.EvidenceSHA256, &created)
 	if err != nil {
 		return nil, found(err)
 	}
 	a.CreatedAt = ut(created)
 	return &a, nil
+}
+
+func nullIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }
 
 func (t *txn) HasArtifacts(ctx context.Context, requestID string) (bool, error) {

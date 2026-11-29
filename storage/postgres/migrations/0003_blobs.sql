@@ -1,0 +1,5 @@
+ALTER TABLE documents ALTER COLUMN content DROP NOT NULL;
+ALTER TABLE artifacts ALTER COLUMN final_pdf DROP NOT NULL;
+ALTER TABLE artifacts ALTER COLUMN evidence DROP NOT NULL;
+ALTER TABLE artifacts ADD COLUMN final_pdf_sha256 TEXT;
+ALTER TABLE artifacts ADD COLUMN evidence_sha256 TEXT;

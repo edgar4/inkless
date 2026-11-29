@@ -26,6 +26,7 @@ func Run(t *testing.T, open func(t *testing.T) storage.Store) {
 		{"Deliveries", testDeliveries},
 		{"Idempotency", testIdempotency},
 		{"Artifacts", testArtifacts},
+		{"Legacy content", testLegacyContent},
 		{"Applications", testApplications},
 		{"Constraints", testConstraints},
 		{"Settings", testSettings},
@@ -295,7 +296,7 @@ func testDeliveries(t *testing.T, s storage.Store) {
 		t.Fatalf("completed before artifacts: %+v", d)
 	}
 	tx(ctx, t, s, func(x storage.Tx) error {
-		return x.InsertArtifacts(ctx, storage.Artifacts{RequestID: id, FinalPDF: []byte("f"), Evidence: []byte("e"), CreatedAt: t0})
+		return x.InsertArtifacts(ctx, storage.Artifacts{RequestID: id, FinalPDFSHA256: "f0", EvidenceSHA256: "e0", CreatedAt: t0})
 	})
 	d = due()
 	if len(d) != 1 || d[0].Type != "request.completed" {
@@ -360,16 +361,42 @@ func testArtifacts(t *testing.T, s storage.Store) {
 			t.Errorf("unsealed %v %v", u, err)
 		}
 		for _, f := range []string{"first", "second"} {
-			if err := x.InsertArtifacts(ctx, storage.Artifacts{RequestID: id, FinalPDF: []byte(f), Evidence: []byte(f), CreatedAt: t0}); err != nil {
+			if err := x.InsertArtifacts(ctx, storage.Artifacts{RequestID: id, FinalPDFSHA256: f, EvidenceSHA256: f + "-e", CreatedAt: t0}); err != nil {
 				return err
 			}
 		}
 		a, err := x.Artifacts(ctx, id)
-		if err != nil || string(a.FinalPDF) != "first" {
+		if err != nil || a.FinalPDFSHA256 != "first" || a.EvidenceSHA256 != "first-e" || len(a.FinalPDF) != 0 || len(a.Evidence) != 0 {
 			t.Errorf("%v %v", a, err)
 		}
 		if u, _ := x.UnsealedRequests(ctx, 10); len(u) != 0 {
 			t.Errorf("still unsealed %v", u)
+		}
+		return nil
+	})
+}
+
+func testLegacyContent(t *testing.T, s storage.Store) {
+	ctx := t.Context()
+	ids := seed(t, s, 1)
+	tx(ctx, t, s, func(x storage.Tx) error {
+		if err := x.InsertDocument(ctx, storage.Document{ID: "doc_2", ApplicationID: "app_1", SHA256: "11", Size: 3, Pages: 1, CreatedAt: t0}, nil); err != nil {
+			return err
+		}
+		for id, want := range map[string]string{"doc_1": "pdf", "doc_2": ""} {
+			if b, err := x.DocumentContent(ctx, id); err != nil || string(b) != want {
+				t.Errorf("%s: %q %v", id, b, err)
+			}
+		}
+		if _, err := x.DocumentContent(ctx, "doc_missing"); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("missing document: %v", err)
+		}
+		return x.InsertArtifacts(ctx, storage.Artifacts{RequestID: ids[0], FinalPDF: []byte("f"), Evidence: []byte("e"), CreatedAt: t0})
+	})
+	tx(ctx, t, s, func(x storage.Tx) error {
+		a, err := x.Artifacts(ctx, ids[0])
+		if err != nil || string(a.FinalPDF) != "f" || string(a.Evidence) != "e" || a.FinalPDFSHA256 != "" || a.EvidenceSHA256 != "" {
+			t.Errorf("%+v %v", a, err)
 		}
 		return nil
 	})

@@ -6,3 +6,4 @@ inkless.db
 inkless.db-*
 /bin/
 coverage.out
+/blobs/

@@ -18,6 +18,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/edgar4/inkless/blob"
+	_ "github.com/edgar4/inkless/blob/disk" // registers the file driver
+	_ "github.com/edgar4/inkless/blob/s3"   // registers the s3 driver
 	"github.com/edgar4/inkless/internal/ceremony"
 	"github.com/edgar4/inkless/internal/mail"
 	"github.com/edgar4/inkless/internal/server"
@@ -33,13 +36,13 @@ import (
 var openKMS = func(ctx context.Context, keyID string) (crypto.Signer, error) { return awskms.Open(ctx, keyID) }
 
 type config struct {
-	db, addr, public, kms, smtp, tsa string
-	trustProxy                       bool
+	db, blobs, addr, public, kms, smtp, tsa string
+	trustProxy                              bool
 }
 
 func loadConfig() (config, error) {
 	c := config{
-		db: os.Getenv("INKLESS_DATABASE_URL"), addr: os.Getenv("INKLESS_ADDR"), public: os.Getenv("INKLESS_PUBLIC_URL"),
+		db: os.Getenv("INKLESS_DATABASE_URL"), blobs: os.Getenv("INKLESS_BLOB_URL"), addr: os.Getenv("INKLESS_ADDR"), public: os.Getenv("INKLESS_PUBLIC_URL"),
 		kms: os.Getenv("INKLESS_KMS_KEY"), smtp: os.Getenv("INKLESS_SMTP_URL"), tsa: os.Getenv("INKLESS_TSA_URL"),
 	}
 	if v := os.Getenv("INKLESS_TRUST_PROXY"); v != "" {
@@ -118,6 +121,10 @@ func runServe(stderr io.Writer) (err error) {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer func() { err = closeStore(st, err) }()
+	blobs, err := blob.Open(ctx, c.blobs)
+	if err != nil {
+		return fmt.Errorf("INKLESS_BLOB_URL: %w", err)
+	}
 
 	var keys *signer.Keys
 	if c.dev() {
@@ -150,7 +157,7 @@ func runServe(stderr io.Writer) (err error) {
 		}
 		c.tsa, opts.DevTSA = "http://"+net.JoinHostPort(host, port)+"/dev/tsa", keys.DevTSA
 	}
-	s := service.New(st, service.Config{BaseURL: c.public, Secret: secret, Keys: keys, Logger: log, TSAURL: c.tsa, Mailer: mailer, Development: c.dev()})
+	s := service.New(st, service.Config{BaseURL: c.public, Blobs: blobs, Secret: secret, Keys: keys, Logger: log, TSAURL: c.tsa, Mailer: mailer, Development: c.dev()})
 	srv := &http.Server{
 		Addr:              c.addr,
 		Handler:           server.Handler(s, opts),

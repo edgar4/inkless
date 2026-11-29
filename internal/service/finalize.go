@@ -24,7 +24,7 @@ func (s *Service) Finalize(ctx context.Context, id string) error {
 	defer s.finalizing.Delete(id)
 	var v *client.SigningRequest
 	var appName string
-	var original []byte
+	var original, legacy []byte
 	var events []evidence.Event
 	err := s.tx(ctx, func(x storage.Tx) error {
 		v = nil
@@ -44,7 +44,7 @@ func (s *Service) Finalize(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		if original, err = x.DocumentContent(ctx, r.DocumentID); err != nil {
+		if legacy, err = x.DocumentContent(ctx, r.DocumentID); err != nil {
 			return err
 		}
 		stored, err := x.Events(ctx, id)
@@ -64,6 +64,10 @@ func (s *Service) Finalize(ctx context.Context, id string) error {
 		return err
 	}
 
+	original, err = s.getBlob(ctx, v.Document.SHA256, legacy)
+	if err != nil {
+		return err
+	}
 	keys, now := s.cfg.Keys, s.now()
 	s.log.Info("key use", "key", "seal", "subject", keys.SealChain[0].Subject.CommonName, "request_id", id)
 	final, err := seal.Seal(ctx, original, seal.Options{
@@ -101,8 +105,16 @@ func (s *Service) Finalize(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("evidence: %w", err)
 	}
+	finalSum, err := s.putBlob(ctx, final)
+	if err != nil {
+		return err
+	}
+	zipSum, err := s.putBlob(ctx, zip)
+	if err != nil {
+		return err
+	}
 	err = s.tx(ctx, func(x storage.Tx) error {
-		return x.InsertArtifacts(ctx, storage.Artifacts{RequestID: id, FinalPDF: final, Evidence: zip, CreatedAt: now})
+		return x.InsertArtifacts(ctx, storage.Artifacts{RequestID: id, FinalPDFSHA256: finalSum, EvidenceSHA256: zipSum, CreatedAt: now})
 	})
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil

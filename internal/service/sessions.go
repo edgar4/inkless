@@ -465,7 +465,8 @@ func passed(ctx context.Context, x storage.Tx, ss *storage.Session) (*storage.Ch
 // Document returns the exact stored PDF for review after the code passed.
 // Serving it records signer.viewed the first time, which signing requires.
 func (s *Service) Document(ctx context.Context, secret, ip, ua string) ([]byte, error) {
-	var b []byte
+	var d *storage.Document
+	var legacy []byte
 	err := s.tx(ctx, func(x storage.Tx) error {
 		ss, err := s.session(ctx, x, secret)
 		if err != nil {
@@ -490,10 +491,16 @@ func (s *Service) Document(ctx context.Context, secret, ip, ua string) ([]byte, 
 				return ferr
 			}
 		}
-		b, err = x.DocumentContent(ctx, t.r.DocumentID)
+		if d, err = x.Document(ctx, t.r.DocumentID); err != nil {
+			return err
+		}
+		legacy, err = x.DocumentContent(ctx, d.ID)
 		return err
 	})
-	return b, err
+	if err != nil {
+		return nil, err
+	}
+	return s.getBlob(ctx, d.SHA256, legacy)
 }
 
 // Submission is a signer's form submission with the request metadata that

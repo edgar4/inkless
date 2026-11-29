@@ -1,0 +1,13 @@
+ALTER TABLE documents RENAME COLUMN content TO content_legacy;
+ALTER TABLE documents ADD COLUMN content BLOB;
+UPDATE documents SET content = content_legacy;
+ALTER TABLE documents DROP COLUMN content_legacy;
+ALTER TABLE artifacts RENAME COLUMN final_pdf TO final_pdf_legacy;
+ALTER TABLE artifacts RENAME COLUMN evidence TO evidence_legacy;
+ALTER TABLE artifacts ADD COLUMN final_pdf BLOB;
+ALTER TABLE artifacts ADD COLUMN evidence BLOB;
+ALTER TABLE artifacts ADD COLUMN final_pdf_sha256 TEXT;
+ALTER TABLE artifacts ADD COLUMN evidence_sha256 TEXT;
+UPDATE artifacts SET final_pdf = final_pdf_legacy, evidence = evidence_legacy;
+ALTER TABLE artifacts DROP COLUMN final_pdf_legacy;
+ALTER TABLE artifacts DROP COLUMN evidence_legacy;

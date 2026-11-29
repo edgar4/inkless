@@ -18,10 +18,15 @@ const module = "github.com/edgar4/inkless/"
 // import. A package missing from the list fails the test, so every new
 // package and dependency is a deliberate decision.
 var allowed = map[string][]string{
+	"blob":     {},
 	"client":   {},
 	"evidence": {},
 	"storage":  {},
 	"verify":   {"evidence"},
+
+	"blob/disk":     {"blob"},
+	"blob/s3":       {"blob"},
+	"blob/blobtest": {"blob"},
 
 	"storage/sqlstore":    {"storage"},
 	"storage/sqlite":      {"storage", "storage/sqlstore"},
@@ -38,15 +43,15 @@ var allowed = map[string][]string{
 	"internal/seal":          {"internal/tsa"},
 	"internal/pdf":           {"internal/seal"},
 	"internal/signer":        {"evidence", "internal/devpki", "internal/pack", "storage"},
-	"internal/service":       {"client", "evidence", "internal/mail", "internal/pack", "internal/pdf", "internal/seal", "internal/signer", "internal/tsa", "storage"},
+	"internal/service":       {"blob", "client", "evidence", "internal/mail", "internal/pack", "internal/pdf", "internal/seal", "internal/signer", "internal/tsa", "storage"},
 	"internal/ceremony":      {"internal/service"},
 	"internal/httpapi":       {"client", "evidence", "internal/service", "verify"},
 	"internal/server":        {"internal/ceremony", "internal/devpki", "internal/httpapi", "internal/pdf", "internal/service"},
 
 	"internal/fixture": {"evidence", "internal/devpki", "internal/pack", "internal/seal", "internal/tsa"},
-	"internal/testenv": {"client", "internal/devpki", "internal/fixture", "internal/mail", "internal/server", "internal/service", "internal/signer", "storage", "storage/mysql", "storage/postgres", "storage/sqlite", "storage/storagetest", "verify"},
+	"internal/testenv": {"blob", "blob/disk", "client", "internal/devpki", "internal/fixture", "internal/mail", "internal/server", "internal/service", "internal/signer", "storage", "storage/mysql", "storage/postgres", "storage/sqlite", "storage/storagetest", "verify"},
 
-	"cmd/inkless":         {"evidence", "internal/ceremony", "internal/mail", "internal/server", "internal/service", "internal/signer", "internal/signer/awskms", "storage", "storage/mysql", "storage/postgres", "storage/sqlite", "verify"},
+	"cmd/inkless":         {"blob", "blob/disk", "blob/s3", "evidence", "internal/ceremony", "internal/mail", "internal/server", "internal/service", "internal/signer", "internal/signer/awskms", "storage", "storage/mysql", "storage/postgres", "storage/sqlite", "verify"},
 	"cmd/inkless-fixture": {"internal/devpki", "internal/fixture"},
 	"examples/client":     {"client"},
 	"examples/e2e":        {"client", "internal/devpki", "internal/fixture", "internal/service", "internal/signer", "internal/testenv", "verify"},

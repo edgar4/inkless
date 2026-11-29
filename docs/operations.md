@@ -1,6 +1,6 @@
 # Operations
 
-For operators running Inkless. This page covers configuration, built-in limits, deployment, storage drivers and data retention.
+For operators running Inkless. This page covers configuration, built-in limits, deployment, storage drivers, document storage and data retention.
 
 ## Configuration
 
@@ -9,6 +9,7 @@ For operators running Inkless. This page covers configuration, built-in limits, 
 | Variable | Default | Production |
 |---|---|---|
 | `INKLESS_DATABASE_URL` | `sqlite:inkless.db` | `postgres://...` or `mysql://...` for more than one instance |
+| `INKLESS_BLOB_URL` | `file:blobs` (`/data/blobs` in the Docker image) | `s3://bucket[/prefix]?region=...` for more than one instance; `file:` is for a single instance |
 | `INKLESS_ADDR` | `127.0.0.1:8080` in development mode, else `:8080` | |
 | `INKLESS_PUBLIC_URL` | `http://<listen host>:<port>` (`localhost` for an unspecified host) | required, `https://` |
 | `INKLESS_KMS_KEY` | unset: development keys | required: AWS KMS key id or ARN (`ECC_NIST_P256`) |
@@ -20,7 +21,7 @@ For operators running Inkless. This page covers configuration, built-in limits, 
 - **AWS**: credentials and region come from the AWS SDK default chain (`AWS_REGION`, `AWS_PROFILE`, environment keys, or an instance or task role). The service needs `kms:Sign` and `kms:GetPublicKey` on its key.
 - **SMTP**: `smtp://` requires STARTTLS and `smtps://` uses implicit TLS (default ports 587 and 465), at TLS 1.2 or later. Plain text is allowed only to a loopback relay such as a local mail catcher, and credentials are never sent without TLS. Without `from=`, mail comes from `inkless@<public host>`.
 - **Secret**: the secret that hashes signing codes is generated on first start and stored in the database.
-- **CLI**: `inkless apps ...` and `inkless keys publish|trust` read `INKLESS_DATABASE_URL` and act on the same database.
+- **CLI**: `inkless apps ...` and `inkless keys publish|trust` read `INKLESS_DATABASE_URL` and act on the same database. They do not touch documents, so they need no `INKLESS_BLOB_URL`.
 
 Applications are managed with `inkless apps create|list|update|rotate-key|rotate-secret`. Keys are managed with `inkless keys` ([key-management.md](key-management.md)).
 
@@ -86,7 +87,8 @@ docker run -d --read-only --tmpfs /tmp -v inkless-data:/data -p 8080:8080 \
 | `mail` | Mailpit at http://localhost:8025 | `INKLESS_SMTP_URL=smtp://mailpit:1025` |
 | `postgres` | PostgreSQL 17 | `INKLESS_DATABASE_URL='postgres://postgres@postgres:5432/postgres?sslmode=disable'` |
 | `mysql` | MySQL 8.4 | `INKLESS_DATABASE_URL='mysql://root@mysql:3306/inkless'` |
-| `test` | PostgreSQL and MySQL on 127.0.0.1 for `make test-db` | |
+| `s3` | MinIO on 127.0.0.1:19000 with the bucket `inkless-test` | `INKLESS_BLOB_URL='s3://inkless-test?region=us-east-1&endpoint=http://minio:9000&path_style=true'`, `AWS_ACCESS_KEY_ID=inkless-dev`, `AWS_SECRET_ACCESS_KEY=inkless-dev-secret` |
+| `test` | PostgreSQL, MySQL and MinIO on 127.0.0.1 for `make test-db` | |
 
 For example: `INKLESS_SMTP_URL=smtp://mailpit:1025 docker compose --profile mail up`. `make docker-build`, `make docker-run` and `make docker-scan` (Trivy, failing on high or critical findings) wrap the image commands.
 
@@ -100,12 +102,26 @@ For example: `INKLESS_SMTP_URL=smtp://mailpit:1025 docker compose --profile mail
 
 - Each driver embeds its migrations and applies them on open, under a database-level lock (PostgreSQL advisory lock, MySQL `GET_LOCK`). The migration table is `inkless_migrations`.
 - The service never takes row locks. Concurrent changes are detected by version columns and conditional updates, retried, and surfaced as `409 conflict` if they keep losing. Workers claim webhook deliveries with a conditional update and a 2-minute lease, so several instances can run jobs at once.
-- Back up the database: it holds documents, evidence, artifacts, application credentials, the code secret and published key material. Development keys also live there.
+- Back up the database: it holds requests, events, personal data, application credentials, the code secret and published key material. Development keys also live there. Documents and artifacts are in the blob store (below); back up both together.
 
 ### Writing a driver
 
 Implement `storage.Store` and register it from `init` with `storage.Register("scheme", open)`. A driver for a `database/sql` database can reuse `storage/sqlstore` and supply a `Dialect` and migrations, as the three built-in drivers do. Run `storagetest.Run` from the driver's tests. Every driver must pass that suite, including its concurrency cases.
 
-## Retention
+## Document storage
 
-Inkless deletes nothing except idempotency records after 24 hours. Documents, requests, events, artifacts and personal data (signer names, emails, IP addresses, user agents) are kept until you delete them. Version 0.1 has no deletion API. Set your retention policy before production and apply it at the database level. Keep the evidence and final PDF for as long as you may need to prove a signature, and delete personal data when your policy requires it.
+Uploaded PDFs, `final.pdf` and `evidence.zip` are stored in a blob store selected by `INKLESS_BLOB_URL`; the database keeps only their SHA-256 digests. Objects are keyed by content (`sha256/<hex>`), written once and never replaced. The service writes the object before the database row, so a crash leaves at most an unreferenced object. It checks the SHA-256 of every object it reads and fails with `500 internal` if it does not match its key, so a damaged or replaced object is never served or sealed.
+
+| URL | Store | Notes |
+|---|---|---|
+| `file:PATH` | Local directory | Default `file:blobs`, relative to the working directory (`/data/blobs` in the Docker image, on the `/data` volume). Writes are atomic (temp file, fsync, rename), files are mode 0600 and directories 0700. **Single instance only**, unless PATH is a shared file system with atomic rename. Production accepts it. |
+| `s3://bucket[/prefix]?region=R&endpoint=URL&path_style=true` | S3 or any S3-compatible store | Any number of instances. `endpoint` and `path_style` are for stores other than AWS S3. Objects are at most 64 MiB. |
+
+- **Credentials** for S3 come from the AWS SDK default chain (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, `AWS_PROFILE`, or an instance or task role), never from the URL. The service needs `s3:GetObject`, `s3:PutObject` and, because it checks for an existing object before writing, `s3:ListBucket` on the bucket (without it a missing object reads as access denied).
+- **Encryption at rest** is the store's job, as for the database. For S3 use a bucket with SSE-KMS (default encryption with a KMS key) and block all public access. For disk use an encrypted volume.
+- **Location**: use one bucket in one EU region, in the same region as the database, so documents and personal data stay in the EU.
+- **Backups** must cover the database and the blob store together. A row whose object is missing cannot be served or sealed. Enable versioning or replication on the bucket as your retention policy requires.
+- **Upgrading from v0.1.0-rc versions**: the migration makes the old content columns nullable. Existing rows keep their bytes in the database and are still served from there; only new documents and artifacts go to the blob store.
+
+## Retention
+Inkless deletes nothing except idempotency records after 24 hours. Documents (database rows and blob store objects), requests, events, artifacts and personal data (signer names, emails, IP addresses, user agents) are kept until you delete them. Version 0.1 has no deletion API. Set your retention policy before production and apply it at the database level. Keep the evidence and final PDF for as long as you may need to prove a signature, and delete personal data when your policy requires it.

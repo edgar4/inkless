@@ -46,7 +46,10 @@ func (s *Service) CreateDocument(ctx context.Context, app string, b []byte, expe
 		return nil, errf(status, code, "%v", err)
 	}
 	d := storage.Document{ID: newID("doc"), ApplicationID: app, SHA256: sum, Size: int64(len(b)), Pages: pages, CreatedAt: s.now()}
-	if err := s.tx(ctx, func(x storage.Tx) error { return x.InsertDocument(ctx, d, b) }); err != nil {
+	if _, err := s.putBlob(ctx, b); err != nil {
+		return nil, err
+	}
+	if err := s.tx(ctx, func(x storage.Tx) error { return x.InsertDocument(ctx, d, nil) }); err != nil {
 		return nil, err
 	}
 	return &client.Document{ID: d.ID, SHA256: d.SHA256, Size: d.Size, Pages: d.Pages}, nil
@@ -237,7 +240,7 @@ func (s *Service) Artifact(ctx context.Context, app, id, name string) ([]byte, e
 	if name != "final.pdf" && name != "evidence.zip" {
 		return nil, errNotFound
 	}
-	var b []byte
+	var a *storage.Artifacts
 	err := s.tx(ctx, func(x storage.Tx) error {
 		r, err := request(ctx, x, app, id)
 		if err != nil {
@@ -246,20 +249,19 @@ func (s *Service) Artifact(ctx context.Context, app, id, name string) ([]byte, e
 		if r.State != client.StateCompleted {
 			return errf(409, "invalid_state", "artifacts exist only for completed requests")
 		}
-		a, err := x.Artifacts(ctx, id)
+		a, err = x.Artifacts(ctx, id)
 		if errors.Is(err, storage.ErrNotFound) {
 			return errf(409, "artifacts_not_ready", "artifacts are being produced; retry shortly")
 		}
-		if err != nil {
-			return err
-		}
-		b = a.FinalPDF
-		if name == "evidence.zip" {
-			b = a.Evidence
-		}
-		return nil
+		return err
 	})
-	return b, err
+	if err != nil {
+		return nil, err
+	}
+	if name == "evidence.zip" {
+		return s.getBlob(ctx, a.EvidenceSHA256, a.Evidence)
+	}
+	return s.getBlob(ctx, a.FinalPDFSHA256, a.FinalPDF)
 }
 
 // request reads a request, scoped to app unless app is empty.

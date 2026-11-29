@@ -1,0 +1,51 @@
+package disk_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/edgar4/inkless/blob"
+	"github.com/edgar4/inkless/blob/blobtest"
+	_ "github.com/edgar4/inkless/blob/disk"
+)
+
+func TestConformance(t *testing.T) {
+	blobtest.Run(t, func(t *testing.T) blob.Store {
+		s, err := blob.Open(context.Background(), "file:"+filepath.Join(t.TempDir(), "blobs"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	})
+}
+
+func TestPermissions(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "blobs")
+	s, err := blob.Open(context.Background(), "file:"+root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := blob.Key("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+	if err = s.Put(context.Background(), key, nil); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]os.FileMode{root: 0o700, filepath.Join(root, key): 0o600} {
+		if fi, serr := os.Stat(path); serr != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s: %v %v", path, fi, serr)
+		}
+	}
+	if entries, _ := os.ReadDir(filepath.Join(root, "sha256")); len(entries) != 1 {
+		t.Errorf("leftover files: %v", entries)
+	}
+}
+
+func TestOpenErrors(t *testing.T) {
+	if _, err := blob.Open(context.Background(), "file:"); err == nil {
+		t.Error("empty path accepted")
+	}
+	if _, err := blob.Open(context.Background(), "ftp:x"); err == nil {
+		t.Error("unknown scheme accepted")
+	}
+}

@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/edgar4/inkless/blob"
 	"github.com/edgar4/inkless/internal/mail"
 	"github.com/edgar4/inkless/internal/pack"
 	"github.com/edgar4/inkless/internal/pdf"
@@ -60,6 +61,8 @@ type Config struct {
 	Keys *signer.Keys
 	// TSAURL is the RFC 3161 timestamp authority.
 	TSAURL string
+	// Blobs holds document and artifact bytes.
+	Blobs blob.Store
 	// Mailer sends signing codes.
 	Mailer mail.Mailer
 	// PDFLimits bounds uploaded documents; zero uses pdf.DefaultLimits.

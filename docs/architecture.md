@@ -11,6 +11,9 @@ Public packages are the supported API. Everything under `internal/` can change i
 | `client` | Go client for API v1, API types, webhook signing and verification. |
 | `evidence` | Evidence package format: types, canonical JSON, hash chain, key list parsing, safe zip reading. |
 | `verify` | Offline verification of an evidence package or sealed PDF. |
+| `blob` | Blob store interface (content-addressed `Put` and `Get`) and the driver registry. |
+| `blob/disk`, `blob/s3` | Drivers for a local directory and for S3-compatible stores. |
+| `blob/blobtest` | Conformance suite every blob driver must pass. |
 | `storage` | Storage interface, record types and the driver registry. |
 | `storage/sqlstore` | Shared `database/sql` implementation used by the built-in drivers. |
 | `storage/sqlite`, `storage/postgres`, `storage/mysql` | Drivers, each with embedded migrations. |
@@ -32,10 +35,10 @@ Public packages are the supported API. Everything under `internal/` can change i
 
 ## Dependency rules
 
-- `client`, `evidence` and `storage` import nothing from this module. `verify` imports only `evidence`. Integrators who only verify packages depend on `verify` and `evidence` alone.
-- Storage drivers import only `storage` and `storage/sqlstore`. The service talks to storage only through the `storage` interfaces, so no SQL or driver type crosses that boundary.
+- `blob`, `client`, `evidence` and `storage` import nothing from this module. `verify` imports only `evidence`. Integrators who only verify packages depend on `verify` and `evidence` alone.
+- Blob drivers import only `blob`. Storage drivers import only `storage` and `storage/sqlstore`. The service talks to storage only through the `storage` interfaces, so no SQL or driver type crosses that boundary.
 - Dependencies point from the HTTP layer (`server`, `httpapi`, `ceremony`) to `service`, and from `service` to storage, crypto and mail. Nothing points back.
-- Production packages never import test support (`internal/fixture`, `internal/testenv`, `storage/storagetest`).
+- Production packages never import test support (`internal/fixture`, `internal/testenv`, `storage/storagetest`, `blob/blobtest`).
 
 `internal/arch` enforces these rules with an explicit allow-list of imports per package. A new package or dependency fails that test until the list is updated, which makes every change to the graph a reviewed decision.
 

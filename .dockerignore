@@ -1,6 +1,7 @@
 *
 !go.mod
 !go.sum
+!blob/
 !cmd/
 !client/
 !evidence/

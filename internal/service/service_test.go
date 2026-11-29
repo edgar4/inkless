@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/edgar4/inkless/blob"
+	_ "github.com/edgar4/inkless/blob/disk"
 	"github.com/edgar4/inkless/client"
 	"github.com/edgar4/inkless/internal/fixture"
 	"github.com/edgar4/inkless/internal/mail"
@@ -41,9 +43,13 @@ func newService(t *testing.T, mailer mail.Mailer) (*service.Service, *bytes.Buff
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	blobs, err := blob.Open(ctx, "file:"+t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	var logs bytes.Buffer
 	s := service.New(st, service.Config{
-		BaseURL: "https://sign.example.test", Secret: []byte("synthetic"), Mailer: mailer,
+		BaseURL: "https://sign.example.test", Blobs: blobs, Secret: []byte("synthetic"), Mailer: mailer,
 		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
 	})
 	return s, &logs

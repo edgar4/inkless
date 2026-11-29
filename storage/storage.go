@@ -89,8 +89,12 @@ type Tx interface {
 	WebhookSecrets(ctx context.Context, appID string, now time.Time) ([]WebhookSecret, error)
 	ExpireWebhookSecrets(ctx context.Context, appID string, at time.Time) error
 
+	// InsertDocument stores d. content is the PDF for rows kept in the
+	// database; the service passes nil and keeps the bytes in its blob store.
 	InsertDocument(ctx context.Context, d Document, content []byte) error
 	Document(ctx context.Context, id string) (*Document, error)
+	// DocumentContent returns the PDF bytes kept in the database, which are
+	// empty for documents whose bytes are in the blob store.
 	DocumentContent(ctx context.Context, id string) ([]byte, error)
 
 	// InsertRequest stores a request and its signers with Version 1.
@@ -192,8 +196,9 @@ type WebhookSecret struct {
 	ExpiresAt *time.Time
 }
 
-// Document is the metadata of an uploaded PDF; its bytes are stored and read
-// separately by InsertDocument and DocumentContent.
+// Document is the metadata of an uploaded PDF. Its bytes live in the blob
+// store under the key of SHA256, or in the database for rows written before
+// the blob store existed; see DocumentContent.
 type Document struct {
 	ID            string
 	ApplicationID string
@@ -364,7 +369,13 @@ type Idempotency struct {
 // written once and never replaced.
 type Artifacts struct {
 	RequestID string
-	// FinalPDF is the sealed final.pdf and Evidence the evidence.zip bytes.
+	// FinalPDFSHA256 and EvidenceSHA256 are the lowercase hex SHA-256 of
+	// final.pdf and evidence.zip, which are kept in the blob store under
+	// those digests.
+	FinalPDFSHA256 string
+	EvidenceSHA256 string
+	// FinalPDF and Evidence are the bytes of rows kept in the database,
+	// written before the blob store existed; empty otherwise.
 	FinalPDF  []byte
 	Evidence  []byte
 	CreatedAt time.Time
