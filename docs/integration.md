@@ -60,6 +60,18 @@ r, err = c.Issue(ctx, r.ID, client.IdempotencyKey())
 
 Store the idempotency key with the operation if you may retry it after a crash. API errors are `*client.Error` with `Status`, `Code` and `Message`; methods return `nil` with any error. [examples/client](../examples/client/main.go) is a complete integration that uses only the `client` package, including the webhook handler.
 
+## CLI
+
+`inkless api` wraps the read calls and revoke for support and scripts. It talks to `INKLESS_API_URL` (default `http://127.0.0.1:8080`) with `INKLESS_API_KEY` and prints JSON:
+
+```bash
+inkless api get REQUEST_ID
+inkless api list -since 2026-11-01T00:00:00Z
+inkless api artifact -out final.pdf REQUEST_ID final.pdf
+inkless api deliveries
+inkless api revoke -reason "sent by mistake" REQUEST_ID
+```
+
 ## Verification
 
 Verify packages offline with `inkless verify` or the `verify` package and your pinned key-list root ([verification.md](verification.md)). `POST /v1/verify` runs the same checks on the service with its own published trust data, but transmits the files.
@@ -70,6 +82,7 @@ Changes to the API, event or CLI contract, newest first:
 
 | Version | Change | Reason |
 |---|---|---|
+| Unreleased | New `inkless api get`, `list`, `artifact`, `deliveries` and `revoke`. | Inspect requests, fetch artifacts and revoke without writing code. |
 | v0.1.0 | `POST /v1/documents` also accepts `multipart/form-data` with several `pdf` parts and stores them merged in order. New `client.UploadDocuments` and `inkless merge`. | Signing several PDFs as one document. |
 | v0.1.0 | Operators: in development mode, `INKLESS_SMTP_URL` may name a relay without TLS on any host. `docker compose up` sends mail to Mailpit instead of the log. | A mail catcher in another container is not on loopback. Production still requires TLS. |
 | v0.1.0 | The module requires Go 1.27. | `digitorus/pdfsign` v1.0.0 and the current `digitorus/pkcs7` require it ([ADR 0001](adr/0001-pdf-signing-and-validation.md#version-pin)). |

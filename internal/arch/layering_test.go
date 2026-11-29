@@ -51,7 +51,7 @@ var allowed = map[string][]string{
 	"internal/fixture": {"evidence", "internal/devpki", "internal/pack", "internal/seal", "internal/tsa"},
 	"internal/testenv": {"blob", "blob/disk", "client", "internal/devpki", "internal/fixture", "internal/mail", "internal/server", "internal/service", "internal/signer", "storage", "storage/mysql", "storage/postgres", "storage/sqlite", "storage/storagetest", "verify"},
 
-	"cmd/inkless":         {"blob", "blob/disk", "blob/s3", "evidence", "internal/ceremony", "internal/mail", "internal/pdf", "internal/server", "internal/service", "internal/signer", "internal/signer/awskms", "storage", "storage/mysql", "storage/postgres", "storage/sqlite", "verify"},
+	"cmd/inkless":         {"blob", "blob/disk", "blob/s3", "client", "evidence", "internal/ceremony", "internal/mail", "internal/pdf", "internal/server", "internal/service", "internal/signer", "internal/signer/awskms", "storage", "storage/mysql", "storage/postgres", "storage/sqlite", "verify"},
 	"cmd/inkless-fixture": {"internal/devpki", "internal/fixture"},
 	"examples/client":     {"client"},
 	"examples/e2e":        {"client", "internal/devpki", "internal/fixture", "internal/mail", "internal/service", "internal/signer", "internal/testenv", "verify"},

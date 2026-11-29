@@ -33,9 +33,16 @@ const usage = `usage:
   inkless keys csr -kms KEY_ID -cn NAME
   inkless keys publish [-list keys.json] [-chain seal-chain.pem] [-seal-ca FILE] [-tsa-ca FILE]
   inkless keys trust -out DIR
+  inkless api get REQUEST_ID
+  inkless api list [-since RFC3339] [-cursor C]
+  inkless api artifact -out FILE REQUEST_ID final.pdf|evidence.zip
+  inkless api deliveries
+  inkless api revoke -reason TEXT REQUEST_ID
 
 Configuration is read from the environment; see the README. serve, apps
 and keys publish|trust use INKLESS_DATABASE_URL (default sqlite:inkless.db).
+api calls a running server at INKLESS_API_URL (default http://127.0.0.1:8080)
+with INKLESS_API_KEY and prints JSON.
 
 verify checks an evidence package (.zip) or a sealed PDF:
   -root THUMBPRINT  pinned key-list root (RFC 7638 SHA-256 thumbprint, base64url)
@@ -112,6 +119,8 @@ func dispatch(args []string, stdout, stderr io.Writer) error {
 		return runHealthcheck()
 	case len(args) > 1 && args[0] == "apps":
 		return runApps(args[1], args[2:], stdout, stderr)
+	case len(args) > 1 && args[0] == "api":
+		return runAPI(args[1], args[2:], stdout, stderr)
 	case len(args) > 1 && args[0] == "keys":
 		return runKeys(args[1], args[2:], stdout, stderr)
 	}
@@ -194,8 +203,12 @@ func runMerge(args []string, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("merge: %w", err)
 	}
-	if err := os.WriteFile(*out, b, 0o600); err != nil {
-		return fmt.Errorf("write %s: %w", *out, err)
+	return writeFile(*out, b)
+}
+
+func writeFile(path string, b []byte) error {
+	if err := os.WriteFile(path, b, 0o600); err != nil { //nolint:gosec // path is an operator-supplied CLI argument
+		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil
 }
