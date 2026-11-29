@@ -21,7 +21,7 @@ For operators running Inkless. This page covers configuration, built-in limits, 
 - **AWS**: credentials and region come from the AWS SDK default chain (`AWS_REGION`, `AWS_PROFILE`, environment keys, or an instance or task role). The service needs `kms:Sign` and `kms:GetPublicKey` on its key.
 - **SMTP**: `smtp://` requires STARTTLS and `smtps://` uses implicit TLS (default ports 587 and 465), at TLS 1.2 or later. Plain text is allowed only to a loopback relay, or to any relay in development mode (for example Mailpit in docker compose). Credentials are never sent without TLS. Without `from=`, mail comes from `inkless@<public host>`.
 - **Secret**: the secret that hashes signing codes is generated on first start and stored in the database.
-- **CLI**: `inkless apps ...` and `inkless keys publish|trust` read `INKLESS_DATABASE_URL` and act on the same database. They do not touch documents, so they need no `INKLESS_BLOB_URL`.
+- **CLI**: `inkless apps ...` and `inkless keys publish|trust` read `INKLESS_DATABASE_URL` and act on the same database. They do not touch documents, so they need no `INKLESS_BLOB_URL`. `inkless api ...` instead calls a running server at `INKLESS_API_URL` (default `http://127.0.0.1:8080`) with an application's `INKLESS_API_KEY` ([integration.md](integration.md#cli)).
 
 Applications are managed with `inkless apps create|list|update|rotate-key|rotate-secret`. Keys are managed with `inkless keys` ([key-management.md](key-management.md)).
 
