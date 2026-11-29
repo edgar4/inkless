@@ -85,6 +85,6 @@ Error handling is omitted for brevity. Sessions, webhooks and reconciliation are
 
 ## Status
 
-Release candidate (`v0.1.0-rc`). Not yet run in production. The PAdES seal has been checked with qpdf and pdfsig but not yet with the EU DSS validator. Breaking changes before v1 are recorded in [integration.md](docs/integration.md#contract-changes).
+`v0.1.0`, the first release. The API and the evidence format may still change before v1; every change is recorded in [integration.md](docs/integration.md#contract-changes). The PAdES seal is validated as baseline B-T with the EU DSS validator ([ADR 0007](docs/adr/0007-strict-pades.md)). Choosing a timestamp authority and a seal certificate for production is covered in [key management](docs/key-management.md).
 
 Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Licensed under the [Apache License 2.0](LICENSE).
