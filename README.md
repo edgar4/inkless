@@ -45,7 +45,7 @@ inkless serve                                    # dev mode: http://127.0.0.1:80
 inkless apps create -name "My App" -origin http://localhost:3000 -webhook-url http://localhost:3000/hooks
 ```
 
-Production needs `INKLESS_PUBLIC_URL` (https), `INKLESS_KMS_KEY`, `INKLESS_SMTP_URL` and `INKLESS_TSA_URL`. Set `INKLESS_DATABASE_URL` for PostgreSQL or MySQL and `INKLESS_BLOB_URL` for S3 (documents are stored on local disk by default). There is no config file. The full table and the key setup are in [operations](docs/operations.md) and [key management](docs/key-management.md).
+Production needs `INKLESS_PUBLIC_URL` (https), `INKLESS_KMS_KEY`, `INKLESS_SMTP_URL` and `INKLESS_TSA_URL`. Set `INKLESS_DATABASE_URL` for PostgreSQL or MySQL and `INKLESS_BLOB_URL` for S3 (documents are stored on local disk by default). There is no config file. [Production setup](docs/production.md) walks through getting each prerequisite and running behind TLS. The full table and the key setup are in [operations](docs/operations.md) and [key management](docs/key-management.md).
 
 Verify a package offline, here the committed synthetic fixture:
 
@@ -73,6 +73,7 @@ To sign several PDFs as one document, `c.UploadDocuments(ctx, [][]byte{a, b}, ke
 | Page | Contents |
 |---|---|
 | [integration.md](docs/integration.md) | API flow, idempotency, webhooks, reconciliation, Go client, contract changes |
+| [production.md](docs/production.md) | Production setup step by step: KMS, keys, CA, TSA, SMTP and DNS, database, Docker Compose with Caddy |
 | [operations.md](docs/operations.md) | Configuration, Docker, deployment, storage drivers, limits, retention |
 | [key-management.md](docs/key-management.md) | Root key, KMS key, seal certificate, rotation, compromise |
 | [verification.md](docs/verification.md) | `inkless verify`, trust inputs, each check |
