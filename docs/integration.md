@@ -18,8 +18,8 @@ inkless apps create -name "My App (dev)" -origin http://localhost:3000 -webhook-
 1. `POST /v1/documents` with the PDF (`Content-Type: application/pdf`) and `X-Expected-SHA256`. Encrypted, already signed and oversize PDFs are rejected. To sign several PDFs as one document, send them as `pdf` parts of a `multipart/form-data` body (`client.UploadDocuments`); Inkless merges them in order. `inkless merge` does the same locally.
 2. `POST /v1/signing-requests` with signers (`ref`, `name`, `email`, `order`), `routing` (`parallel` or `sequential`), `expires_at`, and your opaque `external_ref` and `metadata`.
 3. `POST /v1/signing-requests/{id}/issue`. From here nothing in the request can change; revoke it and create a new one instead.
-4. When a signer is `ready` and logged in to your application, `POST /v1/signing-requests/{id}/signers/{ref}/sessions` with your assertion about them (`subject`, `email`, `method`, `authenticated_at`) and a `return_url` on an allowed origin. The assertion email must equal the signer's email. Redirect the browser to the returned `url` straight away. It expires in 10 minutes. Opening it shows a short page with a button; only that button (a POST) uses the link, so mail scanners and link previews cannot use it up. Each signer may have at most 10 sessions per request (`429 too_many_sessions`).
-5. Inkless emails the signer a code, shows the stored PDF, collects consent and the signature or decline, then shows a finished page whose Continue link goes to `return_url?request_id=...&outcome=signed|declined`. Treat that as a hint only; state comes from events or `GET`. Signing is refused until the signer has opened the full document from the signing page; the embedded preview does not count. After 10 failed codes across all sessions, the signer is locked for that request (`423 signer_locked`); revoke and reissue if that was legitimate.
+4. When a signer is `ready` and logged in to your application, `POST /v1/signing-requests/{id}/signers/{ref}/sessions` with your assertion about them (`subject`, `email`, `method`, `authenticated_at`) and a `return_url` on an allowed origin. The assertion email must equal the signer's email. Redirect the browser to the returned `url` straight away. It expires in 10 minutes. Opening it shows a short page with a button; only that button (a POST) uses the link, so mail scanners and link previews cannot use it up. Each signer may open at most 10 session links per request; links never opened do not count (`429 too_many_sessions`).
+5. Inkless emails the signer a code, shows the stored PDF, collects consent and the signature or decline, then shows a finished page whose Continue link goes to `return_url?request_id=...&outcome=signed|declined`. Treat that as a hint only; state comes from events or `GET`. Signing is refused until the signer has opened the full document from the signing page; the embedded preview does not count. After 10 failed codes across all sessions, the signer is locked for that request (`423 signer_locked`). The session, code and failure counters reset 24 hours after the signer's last counted activity; revoke and reissue to unlock sooner.
 6. After `request.completed`, download `final.pdf` and `evidence.zip` from `GET /v1/signing-requests/{id}/artifacts/{name}`.
 
 ## Idempotency
@@ -28,7 +28,7 @@ Every POST needs an `Idempotency-Key` (1-255 characters, kept for 24 hours). Use
 
 - Same key, same method, path, `Content-Type`, `X-Expected-SHA256` and body: the stored response is returned with `Idempotent-Replayed: true`. That includes stored 4xx responses.
 - Same key, different request: `422 idempotency_key_reused`.
-- Same key while the first call is still running: `409 idempotency_in_progress`; retry later.
+- Same key while the first call is still running: `409 idempotency_in_progress`; retry later. A key still in progress after 5 minutes, for example because the instance crashed, is taken over by the next retry, which then runs the operation.
 - 5xx and `409 conflict` responses are not stored; retry with the same key. `409 conflict` means a concurrent change won repeatedly.
 
 ## Webhooks
@@ -74,7 +74,7 @@ inkless api revoke -reason "sent by mistake" REQUEST_ID
 
 ## Verification
 
-Verify packages offline with `inkless verify` or the `verify` package and your pinned key-list root ([verification.md](verification.md)). `POST /v1/verify` runs the same checks on the service with its own published trust data, but transmits the files.
+Verify packages offline with `inkless verify` or the `verify` package and your pinned key-list root ([verification.md](verification.md)). `POST /v1/verify` runs the same checks on the service with its own published trust data, but transmits the files. When the service is already running as many verifications as it allows, it answers `429 verify_busy`; retry later.
 
 ## Contract changes
 
@@ -84,6 +84,8 @@ Changes to the API, event or CLI contract, newest first:
 |---|---|---|
 | Unreleased | Operators: `INKLESS_SIGNING_KEY` replaces `INKLESS_KMS_KEY`; use `awskms:<key id>` for an existing KMS key. `serve` refuses to start while `INKLESS_KMS_KEY` is set. `inkless keys add` and `keys csr` take `-key URL` instead of `-kms KEY_ID`. New providers: OpenBao or Vault Transit (`transit://`) and key files (`file:`). | Production without AWS ([ADR 0011](adr/0011-key-providers.md)). |
 | Unreleased | New `inkless api get`, `list`, `artifact`, `deliveries` and `revoke`. | Inspect requests, fetch artifacts and revoke without writing code. |
+| Unreleased | Session links count toward the 10 per signer only once opened. Session, code-send and failed-code counters reset 24 hours after the signer's last counted activity, so `423 signer_locked` and `429 too_many_sessions` are no longer permanent; counters stored by earlier versions start from zero. An idempotency key left in progress for 5 minutes is taken over by the next retry. New `429 verify_busy` on `POST /v1/verify`. | Signers could be locked out for good, and a crash held a key for 24 hours. Verification was unbounded. |
+| Unreleased | Operators: production webhooks no longer reach private (10/8, 172.16/12, 192.168/16, fc00::/7) or shared (100.64/10) addresses, or `fd00:ec2::254`. Set `INKLESS_WEBHOOK_PRIVATE=true` for receivers on an internal network. New `inkless blobs gc`. S3 uploads overwrite instead of checking first. | SSRF into internal networks and the AWS IPv6 metadata endpoint. Unreferenced blobs were never removed, and a damaged blob was never repaired. |
 | Unreleased | `signer.viewed` is recorded only when the signer opens the full document from the signing page, not when the embedded preview loads. | Browsers may render none or only the first page of an embedded PDF. |
 | Unreleased | Operators: development mode on a non-loopback `INKLESS_ADDR` needs `INKLESS_DEV=true`. Development mode refuses a database that holds published production keys. `serve` refuses a seal certificate that is expired, a CA, lacks the document-signing key usage or does not chain to the published seal roots. | A container started without production settings ran with synthetic keys on all interfaces; certificate problems surfaced only at verification. |
 | v0.1.0 | `POST /v1/documents` also accepts `multipart/form-data` with several `pdf` parts and stores them merged in order. New `client.UploadDocuments` and `inkless merge`. | Signing several PDFs as one document. |

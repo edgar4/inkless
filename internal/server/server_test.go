@@ -744,11 +744,15 @@ func testSignerLockout(t *testing.T) {
 func testSessionCap(t *testing.T) {
 	c, _ := newApp(t, "")
 	r := issued(t, c, "parallel", 1)
-	for i := 0; i < 10; i++ {
-		mustSession(t, c, r, "s1")
+	unopened := mustSession(t, c, r, "s1")
+	for range 10 {
+		resp, err := testenv.NewBrowser(env.URL).Open(mustSession(t, c, r, "s1"))
+		status(t, resp, err, http.StatusSeeOther)
 	}
 	_, err := session(c, r, "s1", origin+"/done")
 	apiStatus(t, err, http.StatusTooManyRequests, "too_many_sessions")
+	resp, err := testenv.NewBrowser(env.URL).Open(unopened)
+	status(t, resp, err, http.StatusGone)
 }
 
 func testResponseHeaders(t *testing.T) {

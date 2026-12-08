@@ -109,8 +109,12 @@ type Tx interface {
 	// OverdueRequests returns ids of issued or partially signed requests
 	// whose ExpiresAt is not after now.
 	OverdueRequests(ctx context.Context, now time.Time, limit int) ([]string, error)
-	// UnsealedRequests returns ids of completed requests without artifacts.
-	UnsealedRequests(ctx context.Context, limit int) ([]string, error)
+	// UnsealedRequests returns ids of completed requests without artifacts
+	// whose seal claim, if any, ended by now.
+	UnsealedRequests(ctx context.Context, now time.Time, limit int) ([]string, error)
+	// ClaimSeal claims sealing a request without artifacts until until,
+	// unless another claim lasts beyond now, and reports whether it did.
+	ClaimSeal(ctx context.Context, id string, now, until time.Time) (bool, error)
 
 	InsertEvents(ctx context.Context, events []Event) error
 	// Events returns a request's events in sequence order.
@@ -145,6 +149,9 @@ type Tx interface {
 	Idempotency(ctx context.Context, appID, key string) (*Idempotency, error)
 	CompleteIdempotency(ctx context.Context, appID, key string, status int, response []byte) error
 	DeleteIdempotency(ctx context.Context, appID, key string) error
+	// ReclaimIdempotency sets CreatedAt to now on a key still in progress
+	// that was created before staleBefore, and reports whether it did.
+	ReclaimIdempotency(ctx context.Context, appID, key string, staleBefore, now time.Time) (bool, error)
 	PruneIdempotency(ctx context.Context, before time.Time) error
 
 	// InsertArtifacts stores a's files unless the request already has
@@ -152,6 +159,9 @@ type Tx interface {
 	InsertArtifacts(ctx context.Context, a Artifacts) error
 	Artifacts(ctx context.Context, requestID string) (*Artifacts, error)
 	HasArtifacts(ctx context.Context, requestID string) (bool, error)
+	// BlobReferenced reports whether a document or artifact refers to the
+	// blob with this SHA-256.
+	BlobReferenced(ctx context.Context, sha256Hex string) (bool, error)
 
 	// Setting returns a named service setting, such as the server secret
 	// or published key material.

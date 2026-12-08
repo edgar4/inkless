@@ -496,9 +496,15 @@ func (t *txn) OverdueRequests(ctx context.Context, now time.Time, limit int) ([]
 	return t.strings(ctx, `SELECT id FROM signing_requests WHERE state IN ('issued', 'partially_signed') AND expires_at <= ? ORDER BY expires_at LIMIT ?`, us(now), limit)
 }
 
-func (t *txn) UnsealedRequests(ctx context.Context, limit int) ([]string, error) {
-	return t.strings(ctx, `SELECT id FROM signing_requests r WHERE state = 'completed'
-		AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.request_id = r.id) ORDER BY updated_at LIMIT ?`, limit)
+func (t *txn) UnsealedRequests(ctx context.Context, now time.Time, limit int) ([]string, error) {
+	return t.strings(ctx, `SELECT id FROM signing_requests WHERE state = 'completed' AND sealed = 0
+		AND (seal_lease IS NULL OR seal_lease <= ?) ORDER BY updated_at LIMIT ?`, us(now), limit)
+}
+
+func (t *txn) ClaimSeal(ctx context.Context, id string, now, until time.Time) (bool, error) {
+	n, err := t.exec(ctx, `UPDATE signing_requests SET seal_lease = ? WHERE id = ? AND sealed = 0 AND (seal_lease IS NULL OR seal_lease <= ?)`,
+		us(until), id, us(now))
+	return n == 1, err
 }
 
 func (t *txn) InsertEvents(ctx context.Context, events []storage.Event) error {
@@ -677,6 +683,12 @@ func (t *txn) DeleteIdempotency(ctx context.Context, appID, key string) error {
 	return err
 }
 
+func (t *txn) ReclaimIdempotency(ctx context.Context, appID, key string, staleBefore, now time.Time) (bool, error) {
+	n, err := t.exec(ctx, `UPDATE idempotency_keys SET created_at = ? WHERE application_id = ? AND idem_key = ? AND status = 0 AND created_at < ?`,
+		us(now), appID, key, us(staleBefore))
+	return n == 1, err
+}
+
 func (t *txn) PruneIdempotency(ctx context.Context, before time.Time) error {
 	_, err := t.exec(ctx, `DELETE FROM idempotency_keys WHERE created_at < ?`, us(before))
 	return err
@@ -684,9 +696,23 @@ func (t *txn) PruneIdempotency(ctx context.Context, before time.Time) error {
 
 //nolint:gocritic // hugeParam: signature fixed by storage.Tx
 func (t *txn) InsertArtifacts(ctx context.Context, a storage.Artifacts) error {
-	_, err := t.insertIgnore(ctx, `INSERT INTO artifacts (request_id, final_pdf, evidence, final_pdf_sha256, evidence_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		a.RequestID, a.FinalPDF, a.Evidence, nullIfEmpty(a.FinalPDFSHA256), nullIfEmpty(a.EvidenceSHA256), us(a.CreatedAt))
+	if _, err := t.insertIgnore(ctx, `INSERT INTO artifacts (request_id, final_pdf, evidence, final_pdf_sha256, evidence_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		a.RequestID, a.FinalPDF, a.Evidence, nullIfEmpty(a.FinalPDFSHA256), nullIfEmpty(a.EvidenceSHA256), us(a.CreatedAt)); err != nil {
+		return err
+	}
+	_, err := t.exec(ctx, `UPDATE signing_requests SET sealed = 1 WHERE id = ?`, a.RequestID)
 	return err
+}
+
+func (t *txn) BlobReferenced(ctx context.Context, sha256Hex string) (bool, error) {
+	var one int
+	err := t.row(ctx, `SELECT 1 FROM documents WHERE sha256 = ?
+		UNION ALL SELECT 1 FROM artifacts WHERE final_pdf_sha256 = ?
+		UNION ALL SELECT 1 FROM artifacts WHERE evidence_sha256 = ? LIMIT 1`, sha256Hex, sha256Hex, sha256Hex).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, found(err)
 }
 
 func (t *txn) Artifacts(ctx context.Context, requestID string) (*storage.Artifacts, error) {

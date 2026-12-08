@@ -65,7 +65,7 @@ func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assert
 		if !strings.EqualFold(strings.TrimSpace(a.Email), sg.Email) {
 			return errf(422, "assertion_email_mismatch", "assertion email does not match the signer's email")
 		}
-		lim, lerr := loadLimits(ctx, t.x, id, ref)
+		lim, lerr := loadLimits(ctx, t.x, id, ref, t.now)
 		if lerr != nil {
 			return lerr
 		}
@@ -74,10 +74,6 @@ func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assert
 		}
 		if lim.Sessions >= maxSignerSessions {
 			return errf(429, "too_many_sessions", "no more signing sessions can be created for this signer")
-		}
-		lim.Sessions++
-		if serr := saveLimits(ctx, t.x, t.r, ref, lim); serr != nil {
-			return serr
 		}
 		out.URL = strings.TrimRight(s.cfg.BaseURL, "/") + "/s/" + tok
 		out.ExpiresAt = t.now.Add(LinkTTL)
@@ -129,6 +125,21 @@ func (s *Service) OpenSession(ctx context.Context, tok, ip, ua string) (string, 
 		now := s.now()
 		if ss.OpenedAt != nil || !now.Before(ss.LinkExpiresAt) {
 			return errLinkInvalid
+		}
+		r, err := x.Request(ctx, ss.RequestID)
+		if err != nil {
+			return err
+		}
+		lim, err := loadLimits(ctx, x, r.ID, ss.SignerRef, now)
+		if err != nil {
+			return err
+		}
+		if lim.Sessions >= maxSignerSessions {
+			return errLinkInvalid
+		}
+		lim.Sessions++
+		if err := saveLimits(ctx, x, r, ss.SignerRef, lim); err != nil {
+			return err
 		}
 		exp := now.Add(CeremonyTTL)
 		ss.OpenedAt, ss.BrowserHash, ss.CeremonyExpiresAt, ss.IP, ss.UserAgent = &now, sha(secret), &exp, ip, ua
@@ -223,7 +234,7 @@ func (s *Service) Ceremony(ctx context.Context, secret string) (*Ceremony, error
 			c.ReturnURL = returnWith(ss.ReturnURL, r.ID, ss.Outcome)
 			return nil
 		}
-		lim, err := loadLimits(ctx, x, r.ID, ss.SignerRef)
+		lim, err := loadLimits(ctx, x, r.ID, ss.SignerRef, s.now())
 		if err != nil {
 			return err
 		}
@@ -286,7 +297,7 @@ func (s *Service) SendCode(ctx context.Context, secret string) error {
 		if ch != nil && ch.PassedAt != nil && ch.UsedAt == nil {
 			return nil
 		}
-		lim, err := loadLimits(ctx, x, r.ID, ss.SignerRef)
+		lim, err := loadLimits(ctx, x, r.ID, ss.SignerRef, s.now())
 		if err != nil {
 			return err
 		}
@@ -347,7 +358,7 @@ func (s *Service) refundCode(ctx context.Context, secret, chID string) error {
 		if err != nil {
 			return err
 		}
-		lim, err := loadLimits(ctx, x, r.ID, ss.SignerRef)
+		lim, err := loadLimits(ctx, x, r.ID, ss.SignerRef, s.now())
 		if err != nil {
 			return err
 		}
@@ -403,7 +414,7 @@ func (s *Service) VerifyCode(ctx context.Context, secret, code string) error {
 			ch.PassedAt = &now
 		} else {
 			result = errf(422, "code_incorrect", "the code is incorrect")
-			lim, lerr := loadLimits(ctx, x, r.ID, ss.SignerRef)
+			lim, lerr := loadLimits(ctx, x, r.ID, ss.SignerRef, s.now())
 			if lerr != nil {
 				return lerr
 			}
@@ -444,7 +455,7 @@ func (s *Service) usable(ctx context.Context, x storage.Tx, ss *storage.Session)
 			return nil, errf(409, "signer_not_ready", "signer is %s", sg.State)
 		}
 	}
-	if err := signerLocked(ctx, x, r.ID, ss.SignerRef); err != nil {
+	if err := signerLocked(ctx, x, r.ID, ss.SignerRef, now); err != nil {
 		return nil, err
 	}
 	return r, nil
@@ -562,7 +573,7 @@ func (s *Service) Submit(ctx context.Context, secret string, sub *Submission) er
 		if sg.State != client.SignerReady && sg.State != client.SignerViewed {
 			return errf(409, "signer_not_ready", "signer is %s", sg.State)
 		}
-		if lerr := signerLocked(ctx, x, t.r.ID, ss.SignerRef); lerr != nil {
+		if lerr := signerLocked(ctx, x, t.r.ID, ss.SignerRef, t.now); lerr != nil {
 			return lerr
 		}
 		ch, err := passed(ctx, x, ss)

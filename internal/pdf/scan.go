@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 )
 
 const (
@@ -18,6 +19,10 @@ const (
 
 var (
 	objStmRE    = regexp.MustCompile(`/Type\s*/ObjStm\b`)
+	typeRefRE   = regexp.MustCompile(`/Type\s*\d+\s+\d+\s+R\b`)
+	nameEscRE   = regexp.MustCompile(`#[0-9A-Fa-f]{2}`)
+	commentRE   = regexp.MustCompile(`%[^\r\n]*`)
+	flateOnlyRE = regexp.MustCompile(`/Filter\s*(?:/FlateDecode|\[\s*/FlateDecode\s*\])(?:[\s/>\[]|$)`)
 	errNotSafe  = errors.New("pdf structure is not safe to parse")
 	errTooLarge = errors.New("object stream is too large")
 )
@@ -182,7 +187,15 @@ func scanKeyword(b []byte, word string, next int, topLevel, inObjStm bool, dict 
 	if err := scanOpaque(data); err != nil {
 		return 0, err
 	}
-	if objStmRE.Match(dict) {
+	dict = nameEscRE.ReplaceAllFunc(dict, func(e []byte) []byte {
+		v, _ := strconv.ParseUint(string(e[1:]), 16, 8)
+		return []byte{byte(v)}
+	})
+	uncommented := commentRE.ReplaceAll(dict, nil)
+	if typeRefRE.Match(dict) || typeRefRE.Match(uncommented) {
+		return 0, fmt.Errorf("%w: indirect stream type", errNotSafe)
+	}
+	if objStmRE.Match(dict) || objStmRE.Match(uncommented) {
 		if err := scanObjStm(data, dict, budget); err != nil {
 			return 0, err
 		}
@@ -236,7 +249,7 @@ func scanString(b []byte, start int) (int, error) {
 }
 
 func scanObjStm(data, dict []byte, budget *int) error {
-	if !bytes.Contains(dict, []byte("/FlateDecode")) || bytes.Contains(dict, []byte("/Predictor")) {
+	if bytes.Count(dict, []byte("/Filter")) != 1 || !flateOnlyRE.Match(dict) || bytes.Contains(dict, []byte("/DecodeParms")) {
 		return fmt.Errorf("%w: unsupported object stream encoding", errNotSafe)
 	}
 	zr, err := zlib.NewReader(bytes.NewReader(data))

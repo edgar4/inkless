@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"errors"
 	"flag"
@@ -38,9 +39,11 @@ const usage = `usage:
   inkless api artifact -out FILE REQUEST_ID final.pdf|evidence.zip
   inkless api deliveries
   inkless api revoke -reason TEXT REQUEST_ID
+  inkless blobs gc [-older-than 24h] [-dry-run]
 
-Configuration is read from the environment; see the README. serve, apps
-and keys publish|trust use INKLESS_DATABASE_URL (default sqlite:inkless.db).
+Configuration is read from the environment; see the README. serve, apps,
+keys publish|trust and blobs gc use INKLESS_DATABASE_URL (default
+sqlite:inkless.db); serve and blobs gc also use INKLESS_BLOB_URL.
 api calls a running server at INKLESS_API_URL (default http://127.0.0.1:8080)
 with INKLESS_API_KEY and prints JSON.
 
@@ -123,6 +126,8 @@ func dispatch(args []string, stdout, stderr io.Writer) error {
 		return runAPI(args[1], args[2:], stdout, stderr)
 	case len(args) > 1 && args[0] == "keys":
 		return runKeys(args[1], args[2:], stdout, stderr)
+	case len(args) > 1 && args[0] == "blobs":
+		return runBlobs(args[1], args[2:], stdout, stderr)
 	}
 	return errUsage
 }
@@ -199,7 +204,7 @@ func runMerge(args []string, stderr io.Writer) error {
 		}
 		parts[i] = b
 	}
-	b, _, err := pdf.Merge(parts, pdf.DefaultLimits)
+	b, _, err := pdf.Merge(context.Background(), parts, pdf.DefaultLimits)
 	if err != nil {
 		return fmt.Errorf("merge: %w", err)
 	}

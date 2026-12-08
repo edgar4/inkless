@@ -2,6 +2,7 @@ package pdf
 
 import (
 	"bytes"
+	"context"
 	"testing"
 
 	"github.com/edgar4/inkless/internal/fixture"
@@ -33,7 +34,7 @@ func FuzzMerge(f *testing.F) {
 	f.Add(valid[:len(valid)/2])
 	f.Add([]byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<</Root 1 0 R>>\n%%EOF"))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		m, pages, err := Merge([][]byte{valid, b}, DefaultLimits)
+		m, pages, err := Merge(context.Background(), [][]byte{valid, b}, DefaultLimits)
 		if err != nil {
 			return
 		}

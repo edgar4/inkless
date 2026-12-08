@@ -14,9 +14,14 @@ import (
 	"github.com/edgar4/inkless/storage"
 )
 
+// sealLease is how long a claim to seal a request keeps other instances
+// from sealing it too.
+const sealLease = 2 * time.Minute
+
 // Finalize produces final.pdf (summary page and seal in one incremental
 // update) and evidence.zip for a completed request. It is safe to call
-// repeatedly and concurrently: the first stored artifacts win.
+// repeatedly and concurrently: one call per sealLease seals, and the first
+// stored artifacts win.
 func (s *Service) Finalize(ctx context.Context, id string) error {
 	if _, busy := s.finalizing.LoadOrStore(id, true); busy {
 		return nil
@@ -32,8 +37,12 @@ func (s *Service) Finalize(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		done, err := x.HasArtifacts(ctx, id)
-		if err != nil || done || r.State != client.StateCompleted {
+		if r.State != client.StateCompleted {
+			return nil
+		}
+		now := s.now()
+		claimed, err := x.ClaimSeal(ctx, id, now, now.Add(sealLease))
+		if err != nil || !claimed {
 			return err
 		}
 		a, err := x.Application(ctx, r.ApplicationID)

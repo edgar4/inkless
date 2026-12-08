@@ -31,8 +31,11 @@ func (s *Service) CreateDocument(ctx context.Context, app string, body []byte, p
 	if parts == nil {
 		parts = [][]byte{body}
 	}
-	b, pages, err := pdf.Merge(parts, s.cfg.PDFLimits) //nolint:contextcheck // CPU-bound and bounded by the upload limits, like seal.Check
+	b, pages, err := pdf.Merge(ctx, parts, s.cfg.PDFLimits)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return nil, err
+		}
 		status, code := 422, "pdf_malformed"
 		switch {
 		case errors.Is(err, pdf.ErrTooLarge):
