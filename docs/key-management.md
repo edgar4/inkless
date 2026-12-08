@@ -63,7 +63,7 @@ inkless keys trust -out trust/
 
 - `keys root` writes a new P-256 key with mode 0600 and refuses to overwrite an existing file. Keep it offline and backed up. Anyone holding it can publish a key list that verifiers trust.
 - `keys add` reads the public key and `keys csr` signs with the key, so both need access to it. They do not touch the database.
-- `keys publish` stores the key list, seal chain and trust anchors in the database. `serve` reads them at start. It refuses to start if the seal certificate or a currently valid key-list entry does not match `INKLESS_SIGNING_KEY`.
+- `keys publish` stores the key list, seal chain and trust anchors in the database. `serve` reads them at start. It refuses to start if the seal certificate or a currently valid key-list entry does not match `INKLESS_SIGNING_KEY`, or if the seal certificate is expired, a CA, lacks the required key usage or does not chain to the published seal roots.
 - `keys trust` exports `root.txt`, `keys.json`, `seal-ca.pem` and `tsa-ca.pem` for verifiers. Distribute `root.txt` through a channel you control, separately from the packages. The service also serves the key list at `/.well-known/inkless/keys.json`.
 
 ## Timestamp authority
@@ -121,4 +121,4 @@ If the root key is compromised, create a new root and key list, and distribute t
 
 ## Development keys
 
-In development mode, `serve` generates a synthetic root, one P-256 key for seal and evidence (as in production), a seal CA and certificate, and a test TSA on first start, and stores them in the database. They are refused for any non-local public URL. `inkless keys trust` exports their trust data like production keys.
+In development mode, `serve` generates a synthetic root, one P-256 key for seal and evidence (as in production), a seal CA and certificate, and a test TSA on first start, and stores them in the database. They are refused for any non-local public URL, and development mode refuses a database that already holds published production keys. `inkless keys trust` exports their trust data like production keys.

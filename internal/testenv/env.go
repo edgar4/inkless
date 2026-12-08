@@ -319,6 +319,16 @@ func (b *Browser) Get(u string) (*Response, error) {
 	return b.do(req)
 }
 
+// Embed loads a path on Base the way a browser loads an iframe.
+func (b *Browser) Embed(path string) (*Response, error) {
+	req, err := http.NewRequest(http.MethodGet, b.Base+path, http.NoBody)
+	if err != nil {
+		return nil, fmt.Errorf("build request: %w", err)
+	}
+	req.Header.Set("Sec-Fetch-Dest", "iframe")
+	return b.do(req)
+}
+
 var (
 	nonceRE  = regexp.MustCompile(`name="nonce" value="([^"]+)"`)
 	digestRE = regexp.MustCompile(`name="document_sha256" value="([^"]+)"`)

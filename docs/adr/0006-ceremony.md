@@ -13,4 +13,5 @@ Status: accepted, date 2026-11-28
 ## Consequences
 
 - Mobile browsers without an inline PDF viewer show a link instead; the "open in new tab" link covers them.
+- Browsers may render none or only the first page of a framed PDF, so the frame is a preview. Signing requires the full document opened in its own tab (`Sec-Fetch-Dest: document`), which records `signer.viewed`.
 - The application logo is not shown yet (name and colour are). A logo needs an upload path and image validation; deferred.

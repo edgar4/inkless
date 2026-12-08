@@ -77,8 +77,11 @@ func dsnConfig(u string) (*driver.Config, error) {
 
 func dialect(m fs.FS) sqlstore.Dialect {
 	return sqlstore.Dialect{
-		Migrations:   m,
-		InsertIgnore: func(q string) string { return strings.Replace(q, "INSERT INTO", "INSERT IGNORE INTO", 1) },
+		Migrations: m,
+		Duplicate: func(err error) bool {
+			var e *driver.MySQLError
+			return errors.As(err, &e) && e.Number == 1062
+		},
 		Conflict: func(err error) bool {
 			var e *driver.MySQLError
 			return errors.As(err, &e) && (e.Number == 1062 || e.Number == 1213 || e.Number == 1205)

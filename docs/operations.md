@@ -11,13 +11,14 @@ For operators running Inkless. This page covers configuration, built-in limits, 
 | `INKLESS_DATABASE_URL` | `sqlite:inkless.db` | `postgres://...` or `mysql://...` for more than one instance |
 | `INKLESS_BLOB_URL` | `file:blobs` (`/data/blobs` in the Docker image) | `s3://bucket[/prefix]?region=...` for more than one instance; `file:` is for a single instance |
 | `INKLESS_ADDR` | `127.0.0.1:8080` in development mode, else `:8080` | |
+| `INKLESS_DEV` | `false` | `true` lets development mode listen on a non-loopback `INKLESS_ADDR`, as in a container; otherwise that is an error |
 | `INKLESS_PUBLIC_URL` | `http://<listen host>:<port>` (`localhost` for an unspecified host) | required, `https://` |
 | `INKLESS_SIGNING_KEY` | unset: development keys | required: a P-256 key URL, `transit://host:8200/transit/seal`, `awskms:alias/inkless` or `file:/run/secrets/seal.key` ([key-management.md](key-management.md#key-providers)) |
 | `INKLESS_SMTP_URL` | unset: log mailer | required: `smtp://user:pass@host:587?from=address` (STARTTLS) or `smtps://` |
 | `INKLESS_TSA_URL` | built-in test TSA | required: `https://` RFC 3161 TSA URL |
 | `INKLESS_TRUST_PROXY` | `false` | `true` behind a reverse proxy that appends to `X-Forwarded-For` (any `strconv.ParseBool` value; anything else is an error) |
 
-- **Development mode** applies when `INKLESS_SIGNING_KEY` is unset and the public URL host is `localhost`, `127.0.0.1`, `::1`, `*.localhost` or `*.test`. It uses synthetic keys generated on first start and stored in the database, a test TSA served at `/dev/tsa`, and, unless `INKLESS_SMTP_URL` is set, a mailer that logs each code with a masked recipient. Webhooks may target loopback addresses. Any other public URL is production: `serve` refuses to start without the three production variables and an https URL.
+- **Development mode** applies when `INKLESS_SIGNING_KEY` is unset and the public URL host is `localhost`, `127.0.0.1`, `::1`, `*.localhost` or `*.test`. It uses synthetic keys generated on first start and stored in the database, a test TSA served at `/dev/tsa`, and, unless `INKLESS_SMTP_URL` is set, a mailer that logs each code with a masked recipient. Webhooks may target loopback addresses. It listens only on loopback unless `INKLESS_DEV=true`, and refuses a database that holds published production keys. Any other public URL is production: `serve` refuses to start without the three production variables and an https URL.
 - **AWS**: credentials and region come from the AWS SDK default chain (`AWS_REGION`, `AWS_PROFILE`, environment keys, or an instance or task role), for `awskms:` keys and `s3://` blobs.
 - **SMTP**: `smtp://` requires STARTTLS and `smtps://` uses implicit TLS (default ports 587 and 465), at TLS 1.2 or later. Plain text is allowed only to a loopback relay, or to any relay in development mode (for example Mailpit in docker compose). Credentials are never sent without TLS. Without `from=`, mail comes from `inkless@<public host>`.
 - **Secret**: the secret that hashes signing codes is generated on first start and stored in the database.
@@ -101,7 +102,7 @@ For example: `INKLESS_DATABASE_URL='postgres://postgres@postgres:5432/postgres?s
 | `postgres://`, `postgresql://` | pgx | Any number of instances. |
 | `mysql://user:pass@host:port/db?params` | go-sql-driver/mysql | Any number of instances. MySQL 8 or later. Default isolation READ COMMITTED. |
 
-- Each driver embeds its migrations and applies them on open, under a database-level lock (PostgreSQL advisory lock, MySQL `GET_LOCK`). The migration table is `inkless_migrations`.
+- Each driver embeds its migrations and applies them on open, under a database-level lock (PostgreSQL advisory lock, MySQL `GET_LOCK`). The migration table is `inkless_migrations`. Each migration file runs in one transaction, so a failed one leaves no trace and is retried on the next start. MySQL commits at every DDL statement, so there a failed file can leave earlier statements applied.
 - The service never takes row locks. Concurrent changes are detected by version columns and conditional updates, retried, and surfaced as `409 conflict` if they keep losing. Workers claim webhook deliveries with a conditional update and a 2-minute lease, so several instances can run jobs at once.
 - Back up the database: it holds requests, events, personal data, application credentials, the code secret and published key material. Development keys also live there. Documents and artifacts are in the blob store (below); back up both together.
 

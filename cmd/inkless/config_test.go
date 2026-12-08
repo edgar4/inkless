@@ -19,7 +19,11 @@ func TestConfig(t *testing.T) {
 	}{
 		{env: nil, public: "http://127.0.0.1:8080", dev: true, addr: "127.0.0.1:8080"},
 		{env: map[string]string{"INKLESS_PUBLIC_URL": "http://localhost:3000"}, public: "http://localhost:3000", dev: true, addr: "127.0.0.1:8080"},
-		{env: map[string]string{"INKLESS_ADDR": ":8080"}, public: "http://localhost:8080", dev: true, addr: ":8080"},
+		{env: map[string]string{"INKLESS_ADDR": ":8080"}, errContain: "INKLESS_DEV=true"},
+		{env: map[string]string{"INKLESS_ADDR": "0.0.0.0:8080", "INKLESS_PUBLIC_URL": "http://localhost:8080"}, errContain: "INKLESS_DEV=true"},
+		{env: map[string]string{"INKLESS_ADDR": ":8080", "INKLESS_DEV": "true"}, public: "http://localhost:8080", dev: true, addr: ":8080"},
+		{env: map[string]string{"INKLESS_ADDR": "localhost:9000"}, public: "http://localhost:9000", dev: true},
+		{env: map[string]string{"INKLESS_DEV": "maybe"}, errContain: "INKLESS_DEV"},
 		{env: map[string]string{"INKLESS_TRUST_PROXY": "maybe"}, errContain: "INKLESS_TRUST_PROXY"},
 		{env: map[string]string{"INKLESS_KMS_KEY": "k"}, errContain: "INKLESS_SIGNING_KEY=awskms:k"},
 		{env: map[string]string{
@@ -38,7 +42,7 @@ func TestConfig(t *testing.T) {
 			"INKLESS_PUBLIC_URL": "https://sign.example.com/",
 		}, public: "https://sign.example.com"},
 	} {
-		for _, k := range []string{"INKLESS_TRUST_PROXY", "INKLESS_ADDR", "INKLESS_PUBLIC_URL", "INKLESS_KMS_KEY", "INKLESS_SIGNING_KEY", "INKLESS_SMTP_URL", "INKLESS_TSA_URL"} {
+		for _, k := range []string{"INKLESS_TRUST_PROXY", "INKLESS_DEV", "INKLESS_ADDR", "INKLESS_PUBLIC_URL", "INKLESS_KMS_KEY", "INKLESS_SIGNING_KEY", "INKLESS_SMTP_URL", "INKLESS_TSA_URL"} {
 			t.Setenv(k, tc.env[k])
 		}
 		c, err := loadConfig()

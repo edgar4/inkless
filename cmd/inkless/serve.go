@@ -36,7 +36,7 @@ import (
 
 type config struct {
 	db, blobs, addr, public, key, smtp, tsa string
-	trustProxy                              bool
+	trustProxy, devPublic                   bool
 }
 
 func loadConfig() (config, error) {
@@ -53,6 +53,12 @@ func loadConfig() (config, error) {
 			return c, fmt.Errorf("INKLESS_TRUST_PROXY: %w", err)
 		}
 	}
+	if v := os.Getenv("INKLESS_DEV"); v != "" {
+		var err error
+		if c.devPublic, err = strconv.ParseBool(v); err != nil {
+			return c, fmt.Errorf("INKLESS_DEV: %w", err)
+		}
+	}
 	if c.addr == "" {
 		c.addr = ":8080"
 		if c.key == "" && (c.public == "" || isLocalURL(c.public)) {
@@ -63,6 +69,7 @@ func loadConfig() (config, error) {
 	if err != nil {
 		return c, fmt.Errorf("INKLESS_ADDR: %w", err)
 	}
+	loopback := host == "localhost" || net.ParseIP(host).IsLoopback()
 	if c.public == "" {
 		if host == "" || host == "0.0.0.0" || host == "::" {
 			host = "localhost"
@@ -73,6 +80,9 @@ func loadConfig() (config, error) {
 	u, err := url.Parse(c.public)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return c, errors.New("INKLESS_PUBLIC_URL must be an absolute http(s) URL")
+	}
+	if c.dev() && !loopback && !c.devPublic {
+		return c, fmt.Errorf("development mode (no INKLESS_SIGNING_KEY) listens only on loopback; INKLESS_ADDR %s needs INKLESS_DEV=true", c.addr)
 	}
 	if !c.dev() {
 		var missing []string
