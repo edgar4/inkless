@@ -127,6 +127,6 @@ jobs:
       - run: make docker-scan
       - name: Smoke test the container
         run: |
-          docker run -d --name inkless -p 127.0.0.1:8080:8080 --read-only --tmpfs /tmp -e INKLESS_PUBLIC_URL=http://localhost:8080 inkless:dev
+          docker run -d --name inkless -p 127.0.0.1:8080:8080 --read-only --tmpfs /tmp -e INKLESS_PUBLIC_URL=http://localhost:8080 -e INKLESS_DEV=true inkless:dev
           for i in $(seq 30); do docker exec inkless /inkless healthcheck && exit 0; sleep 1; done
           docker logs inkless; exit 1
