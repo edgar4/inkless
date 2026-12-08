@@ -192,6 +192,11 @@ func (s *Service) IdempotencyBegin(ctx context.Context, app, key string, reqHash
 		case !bytes.Equal(k.RequestHash, reqHash):
 			return errf(422, "idempotency_key_reused", "this Idempotency-Key was used for a different request")
 		case k.Status == 0:
+			now := s.now()
+			reclaimed, rerr := x.ReclaimIdempotency(ctx, app, key, now.Add(-idempotencyStale), now)
+			if rerr != nil || reclaimed {
+				return rerr
+			}
 			return errf(409, "idempotency_in_progress", "a request with this Idempotency-Key is still in progress")
 		}
 		out = &Stored{Status: k.Status, Body: k.Response}
@@ -200,7 +205,12 @@ func (s *Service) IdempotencyBegin(ctx context.Context, app, key string, reqHash
 	return out, err
 }
 
-const idempotencyEndTimeout = 10 * time.Second
+const (
+	idempotencyEndTimeout = 10 * time.Second
+	// idempotencyStale is how long a key may stay in progress before a retry
+	// takes it over, which frees keys left by a crashed instance.
+	idempotencyStale = 5 * time.Minute
+)
 
 // IdempotencyEnd records the response, or releases the key after a server
 // error or a 409 conflict so the client can retry. It completes even if the

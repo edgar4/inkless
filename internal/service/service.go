@@ -75,6 +75,9 @@ type Config struct {
 	// Development lets webhooks reach loopback and link-local addresses.
 	// Production refuses them at dial time.
 	Development bool
+	// WebhookPrivate lets production webhooks reach private and shared
+	// (CGNAT) addresses.
+	WebhookPrivate bool
 }
 
 // Service implements the signing workflow on a storage.Store.
@@ -101,7 +104,7 @@ func New(db storage.Store, cfg Config) *Service { //nolint:gocritic // hugeParam
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	return &Service{db: db, cfg: cfg, tsa: &tsa.Client{URL: cfg.TSAURL, HTTP: cfg.HTTP}, log: cfg.Logger, webhooks: webhookClient(cfg.HTTP, cfg.Development), Now: time.Now}
+	return &Service{db: db, cfg: cfg, tsa: &tsa.Client{URL: cfg.TSAURL, HTTP: cfg.HTTP}, log: cfg.Logger, webhooks: webhookClient(cfg.HTTP, cfg.Development, cfg.WebhookPrivate), Now: time.Now}
 }
 
 func (s *Service) now() time.Time { return s.Now().UTC().Truncate(time.Microsecond) }
@@ -256,7 +259,7 @@ func (b *backoff) ok(key string) {
 	delete(b.m, key)
 }
 
-func webhookClient(base *http.Client, development bool) *http.Client {
+func webhookClient(base *http.Client, development, private bool) *http.Client {
 	hc := *base
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if development {
@@ -271,23 +274,31 @@ func webhookClient(base *http.Client, development bool) *http.Client {
 	}
 	t = t.Clone()
 	t.Proxy = nil
-	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: refuseInternal}).DialContext
+	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: refuseInternal(private)}).DialContext
 	hc.Transport = t
 	return &hc
 }
 
-func refuseInternal(_, address string, _ syscall.RawConn) error {
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		return fmt.Errorf("webhook address: %w", err)
+var (
+	awsMetadataV6 = netip.MustParseAddr("fd00:ec2::254")
+	sharedSpace   = netip.MustParsePrefix("100.64.0.0/10")
+)
+
+func refuseInternal(private bool) func(_, address string, _ syscall.RawConn) error {
+	return func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return fmt.Errorf("webhook address: %w", err)
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			return fmt.Errorf("webhook address: %w", err)
+		}
+		ip = ip.Unmap()
+		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() ||
+			ip.IsInterfaceLocalMulticast() || ip == awsMetadataV6 || (!private && (ip.IsPrivate() || sharedSpace.Contains(ip))) {
+			return errors.New("webhook address is not allowed")
+		}
+		return nil
 	}
-	ip, err := netip.ParseAddr(host)
-	if err != nil {
-		return fmt.Errorf("webhook address: %w", err)
-	}
-	ip = ip.Unmap()
-	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsInterfaceLocalMulticast() {
-		return errors.New("webhook address is not allowed")
-	}
-	return nil
 }

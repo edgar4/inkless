@@ -30,7 +30,7 @@ Public packages are the supported API. Everything under `internal/` can change i
 | `internal/mail` | SMTP and development log mailers. |
 | `internal/devpki` | Synthetic keys, certificates and a test TSA for development and tests. |
 | `internal/fixture`, `internal/testenv` | Synthetic fixtures and an in-process service for tests. |
-| `cmd/inkless` | `serve`, `verify`, `merge`, `apps`, `keys`, `healthcheck`, `version`. |
+| `cmd/inkless` | `serve`, `verify`, `merge`, `apps`, `keys`, `api`, `blobs`, `healthcheck`, `version`. |
 | `examples/client`, `examples/e2e` | An integration using only `client`; an in-process end-to-end run. |
 
 ## Dependency rules
@@ -58,7 +58,7 @@ The service holds no locks in the database or in memory across requests. It reli
 
 - **Optimistic writes.** Requests, sessions and challenges carry a version. Updates are conditional on the version, and a lost race returns `storage.ErrConflict`. The service reruns the whole transaction, up to 10 times, before answering 409.
 - **Unique constraints.** Event sequence numbers, ids and idempotency keys are unique, so duplicates fail instead of overwriting.
-- **Leases.** Webhook workers claim a delivery by conditionally moving its next attempt time 2 minutes ahead. Any number of instances can run jobs. A crashed worker's lease simply expires.
+- **Leases.** Webhook workers claim a delivery by conditionally moving its next attempt time 2 minutes ahead, and the sealing job claims a request with a 2-minute seal lease. Any number of instances can run jobs. A crashed worker's lease simply expires.
 - **Idempotent sealing.** Artifacts are inserted only if none exist. An in-process guard avoids sealing the same request twice on one instance. Across instances, the duplicate result is discarded.
 
 SQLite allows one writer at a time, so a SQLite deployment is one instance.

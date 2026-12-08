@@ -6,12 +6,15 @@ package disk
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/edgar4/inkless/blob"
 )
@@ -37,7 +40,11 @@ func (s *store) Put(_ context.Context, key string, data []byte) error {
 		return err
 	}
 	path := filepath.Join(s.root, key)
-	if _, err := os.Stat(path); err == nil {
+	if old, err := os.ReadFile(path); err == nil && intact(key, old) { //nolint:gosec // key is validated as sha256/<hex>
+		now := time.Now()
+		if err = os.Chtimes(path, now, now); err != nil {
+			return fmt.Errorf("disk: touch: %w", err)
+		}
 		return nil
 	}
 	dir := filepath.Dir(path)
@@ -67,6 +74,48 @@ func (s *store) Put(_ context.Context, key string, data []byte) error {
 	defer func() { _ = d.Close() }()
 	if err = d.Sync(); err != nil {
 		return fmt.Errorf("disk: sync directory: %w", err)
+	}
+	return nil
+}
+
+func intact(key string, data []byte) bool {
+	sum := sha256.Sum256(data)
+	return key == blob.Key(hex.EncodeToString(sum[:]))
+}
+
+func (s *store) Walk(ctx context.Context, fn func(key string, written time.Time) error) error {
+	entries, err := os.ReadDir(filepath.Join(s.root, "sha256"))
+	if err != nil {
+		return fmt.Errorf("disk: list: %w", err)
+	}
+	for _, e := range entries {
+		key := "sha256/" + e.Name()
+		if blob.ValidKey(key) != nil {
+			continue
+		}
+		info, err := e.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("disk: stat: %w", err)
+		}
+		if err = ctx.Err(); err != nil {
+			return fmt.Errorf("disk: list: %w", err)
+		}
+		if err := fn(key, info.ModTime()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *store) Delete(_ context.Context, key string) error {
+	if err := blob.ValidKey(key); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(s.root, key)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("disk: delete: %w", err)
 	}
 	return nil
 }

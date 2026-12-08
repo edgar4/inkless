@@ -12,6 +12,7 @@ For operators running Inkless. This page covers configuration, built-in limits, 
 | `INKLESS_BLOB_URL` | `file:blobs` (`/data/blobs` in the Docker image) | `s3://bucket[/prefix]?region=...` for more than one instance; `file:` is for a single instance |
 | `INKLESS_ADDR` | `127.0.0.1:8080` in development mode, else `:8080` | |
 | `INKLESS_DEV` | `false` | `true` lets development mode listen on a non-loopback `INKLESS_ADDR`, as in a container; otherwise that is an error |
+| `INKLESS_WEBHOOK_PRIVATE` | `false` | `true` lets production webhooks reach private (10/8, 172.16/12, 192.168/16, fc00::/7) and shared (100.64/10) addresses, for receivers on an internal network |
 | `INKLESS_PUBLIC_URL` | `http://<listen host>:<port>` (`localhost` for an unspecified host) | required, `https://` |
 | `INKLESS_SIGNING_KEY` | unset: development keys | required: a P-256 key URL, `transit://host:8200/transit/seal`, `awskms:alias/inkless` or `file:/run/secrets/seal.key` ([key-management.md](key-management.md#key-providers)) |
 | `INKLESS_SMTP_URL` | unset: log mailer | required: `smtp://user:pass@host:587?from=address` (STARTTLS) or `smtps://` |
@@ -30,16 +31,16 @@ Applications are managed with `inkless apps create|list|update|rotate-key|rotate
 
 | Limit | Value |
 |---|---|
-| PDF upload | 20 MiB, 200 pages (for merged uploads: the whole body and the merged result) |
+| PDF upload | 20 MiB, 200 pages (for merged uploads: the whole body and the merged result; at most 2 merges at once, 30 seconds each) |
 | Signers per request | 10 |
-| `POST /v1/verify` | 64 MiB body, PDF limits on the PDF part, 30 seconds |
+| `POST /v1/verify` | 64 MiB body, PDF limits on the PDF part, 30 seconds; at most half the CPUs (at least 1) verifying at once, counting verifications that outlived their timeout, else `429 verify_busy` |
 | Session link | single use, 10 minutes |
 | Ceremony after opening the link | 30 minutes, bound to the browser by cookie |
 | Email code | 6 digits, 10 minutes, 5 attempts and 3 sends per session |
-| Per signer and request, across sessions | 10 sessions, 10 code sends, 10 failed codes; the last locks the signer |
-| Idempotency keys | kept 24 hours |
+| Per signer and request, across sessions | 10 opened session links, 10 code sends, 10 failed codes; the last locks the signer. All three reset 24 hours after the signer's last counted activity |
+| Idempotency keys | kept 24 hours; a key still in progress after 5 minutes (for example after a crash) is taken over by the next retry |
 | Webhook retries | backoff from 10 seconds doubling up to 6 hours, for 72 hours; 8 concurrent deliveries |
-| Webhook destinations (production) | loopback, link-local (including cloud metadata), unspecified and multicast addresses refused at connect time |
+| Webhook destinations (production) | loopback, link-local and AWS IPv6 metadata (`fd00:ec2::254`), unspecified and multicast addresses refused at connect time; private and shared addresses too unless `INKLESS_WEBHOOK_PRIVATE=true` |
 | HTTP server | 10 s to read headers, 64 KiB of headers, 2 min read, write and idle |
 | Sealing retries | failing requests back off from 5 seconds doubling to 10 minutes; at most 10 sealed per tick |
 | Webhook HTTP timeout | 15 seconds |
@@ -103,7 +104,7 @@ For example: `INKLESS_DATABASE_URL='postgres://postgres@postgres:5432/postgres?s
 | `mysql://user:pass@host:port/db?params` | go-sql-driver/mysql | Any number of instances. MySQL 8 or later. Default isolation READ COMMITTED. |
 
 - Each driver embeds its migrations and applies them on open, under a database-level lock (PostgreSQL advisory lock, MySQL `GET_LOCK`). The migration table is `inkless_migrations`. Each migration file runs in one transaction, so a failed one leaves no trace and is retried on the next start. MySQL commits at every DDL statement, so there a failed file can leave earlier statements applied.
-- The service never takes row locks. Concurrent changes are detected by version columns and conditional updates, retried, and surfaced as `409 conflict` if they keep losing. Workers claim webhook deliveries with a conditional update and a 2-minute lease, so several instances can run jobs at once.
+- The service never takes row locks. Concurrent changes are detected by version columns and conditional updates, retried, and surfaced as `409 conflict` if they keep losing. Workers claim webhook deliveries, and the sealing of each completed request, with a conditional update and a 2-minute lease, so several instances can run jobs at once without sealing a request twice.
 - Back up the database: it holds requests, events, personal data, application credentials, the code secret and published key material. Development keys also live there. Documents and artifacts are in the blob store (below); back up both together.
 
 ### Writing a driver
@@ -112,18 +113,19 @@ Implement `storage.Store` and register it from `init` with `storage.Register("sc
 
 ## Document storage
 
-Uploaded PDFs, `final.pdf` and `evidence.zip` are stored in a blob store selected by `INKLESS_BLOB_URL`; the database keeps only their SHA-256 digests. Objects are keyed by content (`sha256/<hex>`), written once and never replaced. The service writes the object before the database row, so a crash leaves at most an unreferenced object. It checks the SHA-256 of every object it reads and fails with `500 internal` if it does not match its key, so a damaged or replaced object is never served or sealed.
+Uploaded PDFs, `final.pdf` and `evidence.zip` are stored in a blob store selected by `INKLESS_BLOB_URL`; the database keeps only their SHA-256 digests. Objects are keyed by content (`sha256/<hex>`). Writing an existing object again keeps it if it is intact and replaces it if it is damaged, so uploading the same PDF again repairs it. The service writes the object before the database row, so a crash leaves at most an unreferenced object. It checks the SHA-256 of every object it reads and fails with `500 internal` if it does not match its key, so a damaged or replaced object is never served or sealed.
 
 | URL | Store | Notes |
 |---|---|---|
 | `file:PATH` | Local directory | Default `file:blobs`, relative to the working directory (`/data/blobs` in the Docker image, on the `/data` volume). Writes are atomic (temp file, fsync, rename), files are mode 0600 and directories 0700. **Single instance only**, unless PATH is a shared file system with atomic rename. Production accepts it. |
 | `s3://bucket[/prefix]?region=R&endpoint=URL&path_style=true` | S3 or any S3-compatible store | Any number of instances. `endpoint` and `path_style` are for stores other than AWS S3. Objects are at most 64 MiB. |
 
-- **Credentials** for S3 come from the AWS SDK default chain (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, `AWS_PROFILE`, or an instance or task role), never from the URL. The service needs `s3:GetObject`, `s3:PutObject` and, because it checks for an existing object before writing, `s3:ListBucket` on the bucket (without it a missing object reads as access denied).
+- **Credentials** for S3 come from the AWS SDK default chain (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, `AWS_PROFILE`, or an instance or task role), never from the URL. The service needs `s3:GetObject`, `s3:PutObject` and `s3:ListBucket` on the bucket (without it a missing object reads as access denied). `inkless blobs gc` also needs `s3:DeleteObject`.
 - **Encryption at rest** is the store's job, as for the database. For S3 use a bucket with SSE-KMS (default encryption with a KMS key) and block all public access. For disk use an encrypted volume.
 - **Location**: use one bucket in one EU region, in the same region as the database, so documents and personal data stay in the EU.
 - **Backups** must cover the database and the blob store together. A row whose object is missing cannot be served or sealed. Enable versioning or replication on the bucket as your retention policy requires.
+- **Unreferenced objects**: `inkless blobs gc [-older-than 24h] [-dry-run]` deletes objects that no document or artifact refers to and that were last written before the grace period (at least 1 hour), such as uploads whose database write failed. It reads `INKLESS_DATABASE_URL` and `INKLESS_BLOB_URL`; run it from cron. With bucket versioning, deleted objects stay as noncurrent versions until a lifecycle rule expires them.
 - **Upgrading from v0.1.0-rc versions**: the migration makes the old content columns nullable. Existing rows keep their bytes in the database and are still served from there; only new documents and artifacts go to the blob store.
 
 ## Retention
-Inkless deletes nothing except idempotency records after 24 hours. Documents (database rows and blob store objects), requests, events, artifacts and personal data (signer names, emails, IP addresses, user agents) are kept until you delete them. Version 0.1 has no deletion API. Set your retention policy before production and apply it at the database level. Keep the evidence and final PDF for as long as you may need to prove a signature, and delete personal data when your policy requires it.
+Inkless deletes nothing except idempotency records after 24 hours and, when you run `inkless blobs gc`, blob store objects nothing refers to. Documents (database rows and blob store objects), requests, events, artifacts and personal data (signer names, emails, IP addresses, user agents) are kept until you delete them. Version 0.1 has no deletion API. Set your retention policy before production and apply it at the database level. Keep the evidence and final PDF for as long as you may need to prove a signature, and delete personal data when your policy requires it.

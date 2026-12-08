@@ -36,7 +36,7 @@ import (
 
 type config struct {
 	db, blobs, addr, public, key, smtp, tsa string
-	trustProxy, devPublic                   bool
+	trustProxy, devPublic, webhookPrivate   bool
 }
 
 func loadConfig() (config, error) {
@@ -57,6 +57,12 @@ func loadConfig() (config, error) {
 		var err error
 		if c.devPublic, err = strconv.ParseBool(v); err != nil {
 			return c, fmt.Errorf("INKLESS_DEV: %w", err)
+		}
+	}
+	if v := os.Getenv("INKLESS_WEBHOOK_PRIVATE"); v != "" {
+		var err error
+		if c.webhookPrivate, err = strconv.ParseBool(v); err != nil {
+			return c, fmt.Errorf("INKLESS_WEBHOOK_PRIVATE: %w", err)
 		}
 	}
 	if c.addr == "" {
@@ -172,7 +178,7 @@ func runServe(stderr io.Writer) (err error) {
 		}
 		c.tsa, opts.DevTSA = "http://"+net.JoinHostPort(host, port)+"/dev/tsa", keys.DevTSA
 	}
-	s := service.New(st, service.Config{BaseURL: c.public, Blobs: blobs, Secret: secret, Keys: keys, Logger: log, TSAURL: c.tsa, Mailer: mailer, Development: c.dev()})
+	s := service.New(st, service.Config{BaseURL: c.public, Blobs: blobs, Secret: secret, Keys: keys, Logger: log, TSAURL: c.tsa, Mailer: mailer, Development: c.dev(), WebhookPrivate: c.webhookPrivate})
 	srv := &http.Server{
 		Addr:              c.addr,
 		Handler:           server.Handler(s, opts),

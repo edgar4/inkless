@@ -12,9 +12,9 @@
 //
 // A Store is safe for concurrent use. Objects are addressed by content:
 // the key of an object is Key of the hex SHA-256 of its bytes, and drivers
-// accept only keys of that form. Objects are written once and never
-// replaced. Drivers do not check the digest; the caller verifies every Get
-// against its key and fails closed on a mismatch.
+// accept only keys of that form. An object is replaced only by a Put of the
+// same key, which repairs stored bytes that no longer match it. The caller
+// verifies every Get against its key and fails closed on a mismatch.
 package blob
 
 import (
@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 var (
@@ -46,11 +47,20 @@ const MaxSize = 64 << 20
 
 // Store holds immutable objects by content address.
 type Store interface {
-	// Put stores data under key. Putting an existing key succeeds without
-	// changing it.
+	// Put stores data under key and sets its write time to now. Putting an
+	// existing key keeps intact bytes and replaces damaged ones.
 	Put(ctx context.Context, key string, data []byte) error
 	// Get returns the object stored under key, or ErrNotFound.
 	Get(ctx context.Context, key string) ([]byte, error)
+}
+
+// Sweeper is implemented by stores that can list and delete objects, so
+// that objects nothing refers to can be removed.
+type Sweeper interface {
+	// Walk calls fn with the key and last write time of every object.
+	Walk(ctx context.Context, fn func(key string, written time.Time) error) error
+	// Delete removes the object under key. A missing key is not an error.
+	Delete(ctx context.Context, key string) error
 }
 
 var keyPattern = regexp.MustCompile(`^sha256/[0-9a-f]{64}$`)

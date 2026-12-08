@@ -331,6 +331,15 @@ func testIdempotency(t *testing.T, s storage.Store) {
 		if ok, err := x.InsertIdempotency(ctx, k); !ok || err != nil {
 			t.Errorf("keys are case-sensitive: %v %v", ok, err)
 		}
+		if ok, err := x.ReclaimIdempotency(ctx, "app_1", "K", t0, t0.Add(time.Minute)); ok || err != nil {
+			t.Errorf("reclaim a fresh key %v %v", ok, err)
+		}
+		if ok, err := x.ReclaimIdempotency(ctx, "app_1", "K", t0.Add(time.Second), t0.Add(time.Minute)); !ok || err != nil {
+			t.Errorf("reclaim a stale key %v %v", ok, err)
+		}
+		if ok, err := x.ReclaimIdempotency(ctx, "app_1", "K", t0.Add(time.Second), t0.Add(time.Minute)); ok || err != nil {
+			t.Errorf("reclaim twice %v %v", ok, err)
+		}
 		if err := x.CompleteIdempotency(ctx, "app_1", "K", 201, []byte("body")); err != nil {
 			return err
 		}
@@ -338,7 +347,10 @@ func testIdempotency(t *testing.T, s storage.Store) {
 		if err != nil || got.Status != 201 || string(got.Response) != "body" {
 			t.Errorf("%+v %v", got, err)
 		}
-		if err := x.PruneIdempotency(ctx, t0.Add(time.Second)); err != nil {
+		if ok, err := x.ReclaimIdempotency(ctx, "app_1", "K", t0.Add(time.Hour), t0.Add(time.Hour)); ok || err != nil {
+			t.Errorf("reclaim a completed key %v %v", ok, err)
+		}
+		if err := x.PruneIdempotency(ctx, t0.Add(2*time.Minute)); err != nil {
 			return err
 		}
 		if _, err := x.Idempotency(ctx, "app_1", "K"); !errors.Is(err, storage.ErrNotFound) {
@@ -357,8 +369,23 @@ func testArtifacts(t *testing.T, s storage.Store) {
 		if err := x.UpdateRequest(ctx, r); err != nil {
 			return err
 		}
-		if u, err := x.UnsealedRequests(ctx, 10); err != nil || len(u) != 1 {
+		if u, err := x.UnsealedRequests(ctx, t0, 10); err != nil || len(u) != 1 {
 			t.Errorf("unsealed %v %v", u, err)
+		}
+		if ok, err := x.ClaimSeal(ctx, id, t0, t0.Add(time.Minute)); !ok || err != nil {
+			t.Errorf("claim %v %v", ok, err)
+		}
+		if ok, err := x.ClaimSeal(ctx, id, t0.Add(time.Second), t0.Add(time.Minute)); ok || err != nil {
+			t.Errorf("claim while claimed %v %v", ok, err)
+		}
+		if u, _ := x.UnsealedRequests(ctx, t0, 10); len(u) != 0 {
+			t.Errorf("claimed but listed %v", u)
+		}
+		if u, _ := x.UnsealedRequests(ctx, t0.Add(time.Minute), 10); len(u) != 1 {
+			t.Errorf("claim ended but not listed %v", u)
+		}
+		if ok, err := x.BlobReferenced(ctx, "first"); ok || err != nil {
+			t.Errorf("unreferenced blob %v %v", ok, err)
 		}
 		for _, f := range []string{"first", "second"} {
 			if err := x.InsertArtifacts(ctx, storage.Artifacts{RequestID: id, FinalPDFSHA256: f, EvidenceSHA256: f + "-e", CreatedAt: t0}); err != nil {
@@ -369,8 +396,16 @@ func testArtifacts(t *testing.T, s storage.Store) {
 		if err != nil || a.FinalPDFSHA256 != "first" || a.EvidenceSHA256 != "first-e" || len(a.FinalPDF) != 0 || len(a.Evidence) != 0 {
 			t.Errorf("%v %v", a, err)
 		}
-		if u, _ := x.UnsealedRequests(ctx, 10); len(u) != 0 {
+		if u, _ := x.UnsealedRequests(ctx, t0.Add(time.Hour), 10); len(u) != 0 {
 			t.Errorf("still unsealed %v", u)
+		}
+		if ok, err := x.ClaimSeal(ctx, id, t0.Add(time.Hour), t0.Add(2*time.Hour)); ok || err != nil {
+			t.Errorf("claim after sealing %v %v", ok, err)
+		}
+		for _, sum := range []string{"first", "first-e", "00"} {
+			if ok, err := x.BlobReferenced(ctx, sum); !ok || err != nil {
+				t.Errorf("artifact blob %s: %v %v", sum, ok, err)
+			}
 		}
 		return nil
 	})

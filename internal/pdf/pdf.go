@@ -35,6 +35,11 @@ type Limits struct {
 	MaxPages int
 }
 
+const (
+	maxFieldDepth = 16
+	maxFieldNodes = 10000
+)
+
 // DefaultLimits allows 20 MiB and 200 pages.
 var DefaultLimits = Limits{MaxBytes: 20 << 20, MaxPages: 200}
 
@@ -67,7 +72,12 @@ func Inspect(b []byte, l Limits) (pages int, err error) {
 	}
 	root := r.Trailer().Key("Root")
 	fields := root.Key("AcroForm").Key("Fields")
-	if !root.Key("Perms").IsNull() || hasSignature(&fields) {
+	budget := maxFieldNodes
+	signed, err := hasSignature(&fields, "", false, 0, &budget)
+	if err != nil {
+		return 0, err
+	}
+	if signed || !root.Key("Perms").IsNull() {
 		return 0, ErrSigned
 	}
 	pages = r.NumPage()
@@ -83,11 +93,27 @@ func Inspect(b []byte, l Limits) (pages int, err error) {
 	return pages, nil
 }
 
-func hasSignature(fields *dpdf.Value) bool {
+func hasSignature(fields *dpdf.Value, ft string, hasV bool, depth int, budget *int) (bool, error) {
+	if depth > maxFieldDepth {
+		return false, ErrMalformed
+	}
 	for i := 0; i < fields.Len(); i++ {
-		if f := fields.Index(i); f.Key("FT").Name() == "Sig" && !f.Key("V").IsNull() {
-			return true
+		*budget--
+		if *budget < 0 {
+			return false, ErrMalformed
+		}
+		f := fields.Index(i)
+		t, v := ft, hasV || !f.Key("V").IsNull()
+		if n := f.Key("FT").Name(); n != "" {
+			t = n
+		}
+		if t == "Sig" && v {
+			return true, nil
+		}
+		kids := f.Key("Kids")
+		if signed, err := hasSignature(&kids, t, v, depth+1, budget); signed || err != nil {
+			return signed, err
 		}
 	}
-	return false
+	return false, nil
 }

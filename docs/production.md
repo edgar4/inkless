@@ -188,13 +188,13 @@ GRANT ALL ON inkless.* TO 'inkless'@'%';
 
 `INKLESS_DATABASE_URL=mysql://inkless:PASSWORD@db.example.test:3306/inkless`
 
-S3 (`INKLESS_BLOB_URL=s3://bucket/prefix?region=eu-central-1`) needs this policy. Without `s3:ListBucket`, S3 answers 403 instead of 404 for a missing object and every upload fails:
+S3 (`INKLESS_BLOB_URL=s3://bucket/prefix?region=eu-central-1`) needs this policy. Without `s3:ListBucket`, S3 answers 403 instead of 404 for a missing object. `s3:DeleteObject` is needed only by `inkless blobs gc`:
 
 ```json
 {
   "Version": "2012-10-17",
   "Statement": [
-    {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": "arn:aws:s3:::bucket/prefix/*"},
+    {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], "Resource": "arn:aws:s3:::bucket/prefix/*"},
     {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::bucket"}
   ]
 }

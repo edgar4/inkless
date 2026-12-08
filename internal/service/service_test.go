@@ -125,6 +125,31 @@ func TestIdempotencyEnd(t *testing.T) {
 	}
 }
 
+func TestIdempotencyStaleKey(t *testing.T) {
+	s, _ := newService(t, &flakyMailer{})
+	ctx := context.Background()
+	creds, err := s.CreateApplication(ctx, service.ApplicationSettings{Name: "Synthetic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	s.Now = func() time.Time { return now }
+	if _, err = s.IdempotencyBegin(ctx, creds.ApplicationID, "k", []byte("h")); err != nil {
+		t.Fatal(err)
+	}
+	var se *service.Error
+	if _, err = s.IdempotencyBegin(ctx, creds.ApplicationID, "k", []byte("h")); !errors.As(err, &se) || se.Code != "idempotency_in_progress" {
+		t.Fatalf("retry while in progress: %v", err)
+	}
+	now = now.Add(6 * time.Minute)
+	if stored, serr := s.IdempotencyBegin(ctx, creds.ApplicationID, "k", []byte("h")); serr != nil || stored != nil {
+		t.Fatalf("a key left in progress by a crash must be taken over: %v %v", stored, serr)
+	}
+	if _, err = s.IdempotencyBegin(ctx, creds.ApplicationID, "k", []byte("h")); !errors.As(err, &se) || se.Code != "idempotency_in_progress" {
+		t.Fatalf("retry after takeover: %v", err)
+	}
+}
+
 func TestSendCodeRefundsFailedMail(t *testing.T) {
 	ctx := context.Background()
 	mailer := &flakyMailer{fail: true}

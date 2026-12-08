@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -84,19 +85,42 @@ func (s *store) Put(ctx context.Context, key string, data []byte) error {
 	if err := blob.ValidKey(key); err != nil {
 		return err
 	}
-	_, err := s.c.HeadObject(ctx, &awss3.HeadObjectInput{Bucket: &s.bucket, Key: aws.String(s.prefix + key)})
-	if err == nil {
-		return nil
-	}
-	if !notFound(err) {
-		return fmt.Errorf("s3: head object: %w", err)
-	}
-	_, err = s.c.PutObject(ctx, &awss3.PutObjectInput{
+	_, err := s.c.PutObject(ctx, &awss3.PutObjectInput{
 		Bucket: &s.bucket, Key: aws.String(s.prefix + key), Body: bytes.NewReader(data),
 		ContentType: aws.String("application/octet-stream"),
 	})
 	if err != nil {
 		return fmt.Errorf("s3: put object: %w", err)
+	}
+	return nil
+}
+
+func (s *store) Walk(ctx context.Context, fn func(key string, written time.Time) error) error {
+	pages := awss3.NewListObjectsV2Paginator(s.c, &awss3.ListObjectsV2Input{Bucket: &s.bucket, Prefix: aws.String(s.prefix + "sha256/")})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return fmt.Errorf("s3: list objects: %w", err)
+		}
+		for _, o := range page.Contents {
+			key := strings.TrimPrefix(aws.ToString(o.Key), s.prefix)
+			if blob.ValidKey(key) != nil || o.LastModified == nil {
+				continue
+			}
+			if err := fn(key, *o.LastModified); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *store) Delete(ctx context.Context, key string) error {
+	if err := blob.ValidKey(key); err != nil {
+		return err
+	}
+	if _, err := s.c.DeleteObject(ctx, &awss3.DeleteObjectInput{Bucket: &s.bucket, Key: aws.String(s.prefix + key)}); err != nil {
+		return fmt.Errorf("s3: delete object: %w", err)
 	}
 	return nil
 }

@@ -12,6 +12,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"runtime"
 	"strings"
 	"time"
 
@@ -30,6 +31,9 @@ const (
 type api struct {
 	s      *service.Service
 	maxPDF int64
+	// verifySlots bounds running verifications, including ones whose caller
+	// gave up waiting, since verification cannot be canceled.
+	verifySlots chan struct{}
 }
 
 type file struct {
@@ -41,7 +45,7 @@ type handler func(r *http.Request, app string, body []byte) (status int, resp an
 
 // Register adds the API routes to mux.
 func Register(mux *http.ServeMux, s *service.Service, maxPDF int64) {
-	a := &api{s: s, maxPDF: maxPDF}
+	a := &api{s: s, maxPDF: maxPDF, verifySlots: make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/2))}
 	a.route(mux, "POST /v1/documents", maxPDF+1, true, a.createDocument)
 	a.route(mux, "POST /v1/signing-requests", jsonLimit, true, a.createRequest)
 	a.route(mux, "POST /v1/signing-requests/{id}/issue", jsonLimit, true, a.issue)
@@ -298,21 +302,29 @@ func (a *api) verify(r *http.Request, _ string, body []byte) (status int, resp a
 	case int64(len(pdf)) > a.maxPDF:
 		return 0, nil, &service.Error{Status: 413, Code: "pdf_too_large", Message: "the pdf is larger than the upload limit"}
 	case ev == nil:
-		return withTimeout(r.Context(), func() any { return verify.PDF(pdf, opts) })
+		return a.withTimeout(r.Context(), func() any { return verify.PDF(pdf, opts) })
 	}
 	files, zerr := evidence.ReadZip(ev, evidence.DefaultLimits)
 	if zerr == nil && !bytes.Equal(files[evidence.FileFinal], pdf) {
 		return 0, nil, &service.Error{Status: 422, Code: "pdf_evidence_mismatch", Message: "the pdf is not the final.pdf of this evidence package"}
 	}
-	return withTimeout(r.Context(), func() any { return verify.Package(ev, opts) })
+	return a.withTimeout(r.Context(), func() any { return verify.Package(ev, opts) })
 }
 
 // withTimeout runs the verification, which takes no context, and gives up
 // waiting after verifyTimeout or when the client goes away. The abandoned
-// goroutine finishes on its own.
-func withTimeout(ctx context.Context, run func() any) (status int, resp any, err error) {
+// goroutine finishes on its own and keeps its slot until then.
+func (a *api) withTimeout(ctx context.Context, run func() any) (status int, resp any, err error) {
+	select {
+	case a.verifySlots <- struct{}{}:
+	default:
+		return 0, nil, &service.Error{Status: 429, Code: "verify_busy", Message: "too many verifications are running; retry later"}
+	}
 	done := make(chan any, 1)
-	go func() { done <- run() }()
+	go func() {
+		defer func() { <-a.verifySlots }()
+		done <- run()
+	}()
 	timer := time.NewTimer(verifyTimeout)
 	defer timer.Stop()
 	select {

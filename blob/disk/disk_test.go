@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/edgar4/inkless/blob"
 	"github.com/edgar4/inkless/blob/blobtest"
@@ -47,5 +48,27 @@ func TestOpenErrors(t *testing.T) {
 	}
 	if _, err := blob.Open(context.Background(), "ftp:x"); err == nil {
 		t.Error("unknown scheme accepted")
+	}
+}
+
+func TestPutRefreshesWriteTime(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "blobs")
+	s, err := blob.Open(context.Background(), "file:"+root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := blob.Key("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+	if err = s.Put(context.Background(), key, nil); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err = os.Chtimes(filepath.Join(root, key), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Put(context.Background(), key, nil); err != nil {
+		t.Fatal(err)
+	}
+	if fi, serr := os.Stat(filepath.Join(root, key)); serr != nil || fi.ModTime().Before(time.Now().Add(-time.Minute)) {
+		t.Fatalf("an existing object put again must look freshly written: %v %v", fi.ModTime(), serr)
 	}
 }

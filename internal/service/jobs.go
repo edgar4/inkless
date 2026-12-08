@@ -110,7 +110,7 @@ func (s *Service) ExpireDue(ctx context.Context) error {
 }
 
 func (s *Service) finalizePending(ctx context.Context) error {
-	ids, err := s.ids(ctx, func(x storage.Tx) ([]string, error) { return x.UnsealedRequests(ctx, 50) })
+	ids, err := s.ids(ctx, func(x storage.Tx) ([]string, error) { return x.UnsealedRequests(ctx, s.now(), 50) })
 	if err != nil {
 		return err
 	}
