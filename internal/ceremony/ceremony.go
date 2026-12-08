@@ -166,7 +166,8 @@ func message(tr map[string]string, e *service.Error) string {
 }
 
 func (u *ui) document(w http.ResponseWriter, r *http.Request) {
-	b, err := u.s.Document(r.Context(), secret(r), u.ip(r), r.UserAgent())
+	dest := r.Header.Get("Sec-Fetch-Dest")
+	b, err := u.s.Document(r.Context(), secret(r), u.ip(r), r.UserAgent(), dest == "" || dest == "document")
 	if err != nil {
 		e := u.s.Report(r.Context(), r.Pattern, err)
 		http.Error(w, http.StatusText(e.Status), e.Status)
@@ -176,7 +177,7 @@ func (u *ui) document(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", "application/pdf")
 	h.Set("Content-Disposition", `inline; filename="document.pdf"`)
 	h.Set("Cache-Control", "no-store")
-	h.Set("Content-Security-Policy", "sandbox; default-src 'none'; frame-ancestors 'self'")
+	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'")
 	_, _ = w.Write(b) //nolint:gosec // G705: b is the stored PDF served as application/pdf with nosniff
 }
 

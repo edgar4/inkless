@@ -463,8 +463,10 @@ func passed(ctx context.Context, x storage.Tx, ss *storage.Session) (*storage.Ch
 }
 
 // Document returns the exact stored PDF for review after the code passed.
-// Serving it records signer.viewed the first time, which signing requires.
-func (s *Service) Document(ctx context.Context, secret, ip, ua string) ([]byte, error) {
+// Serving it as the whole page (full) records signer.viewed the first time,
+// which signing requires. An embedded preview does not, because browsers may
+// render none or only part of it.
+func (s *Service) Document(ctx context.Context, secret, ip, ua string, full bool) ([]byte, error) {
 	var d *storage.Document
 	var legacy []byte
 	err := s.tx(ctx, func(x storage.Tx) error {
@@ -482,7 +484,7 @@ func (s *Service) Document(ctx context.Context, secret, ip, ua string) ([]byte, 
 		if err != nil {
 			return err
 		}
-		if sg := t.signer(ss.SignerRef); sg != nil && sg.State == client.SignerReady {
+		if sg := t.signer(ss.SignerRef); full && sg != nil && sg.State == client.SignerReady {
 			sg.State = client.SignerViewed
 			if eerr := t.event(client.EventSignerViewed, sg.Ref, map[string]string{"ip": ip, "user_agent": ua}); eerr != nil {
 				return eerr

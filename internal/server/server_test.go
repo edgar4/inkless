@@ -693,9 +693,15 @@ func testSignRequiresDocumentView(t *testing.T) {
 	status(t, resp, err, http.StatusOK)
 	resp, err = b.Sign()
 	status(t, resp, err, http.StatusConflict)
-	if !strings.Contains(resp.Body, "Open the document before signing.") {
+	if !strings.Contains(resp.Body, "Open the full document with the link above before signing.") {
 		t.Fatal("missing explanation")
 	}
+	resp, err = b.Embed("/c/document.pdf")
+	status(t, resp, err, http.StatusOK)
+	resp, err = b.Get("/c")
+	status(t, resp, err, http.StatusOK)
+	resp, err = b.Sign()
+	status(t, resp, err, http.StatusConflict)
 	resp, err = b.Get("/c/document.pdf")
 	status(t, resp, err, http.StatusOK)
 	resp, err = b.Sign()

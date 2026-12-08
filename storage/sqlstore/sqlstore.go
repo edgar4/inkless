@@ -27,8 +27,13 @@ type Dialect struct {
 	// Numbered selects numbered placeholders ($1, $2, ...) instead of "?".
 	Numbered bool
 	// InsertIgnore turns an INSERT into one that skips rows violating a
-	// unique constraint.
+	// unique constraint. If nil, the plain INSERT runs and an error for
+	// which Duplicate is true counts as a skipped row; the database must
+	// then roll back only the failed statement, not the transaction.
 	InsertIgnore func(insert string) string
+	// Duplicate reports a unique-key violation. It is used only when
+	// InsertIgnore is nil.
+	Duplicate func(error) bool
 	// Conflict reports errors that mean a concurrent change won: unique
 	// violations, deadlocks, serialization failures, busy databases.
 	Conflict func(error) bool
@@ -107,16 +112,26 @@ func (s *Store) applyMigration(ctx context.Context, conn *sql.Conn, name string)
 	if err != nil {
 		return fmt.Errorf("read: %w", err)
 	}
+	// MySQL commits implicitly at each DDL statement, so there a migration
+	// file stays atomic only if it holds a single DDL statement.
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 	for _, stmt := range strings.Split(string(b), ";\n") {
 		if strings.TrimSpace(stmt) == "" {
 			continue
 		}
-		if _, err = conn.ExecContext(ctx, stmt); err != nil {
+		if _, err = tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("execute: %w", err)
 		}
 	}
-	if _, err = conn.ExecContext(ctx, s.q(`INSERT INTO inkless_migrations (name, applied_at) VALUES (?, ?)`), name, time.Now().UnixMicro()); err != nil {
+	if _, err = tx.ExecContext(ctx, s.q(`INSERT INTO inkless_migrations (name, applied_at) VALUES (?, ?)`), name, time.Now().UnixMicro()); err != nil {
 		return fmt.Errorf("record: %w", err)
+	}
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
 	}
 	return nil
 }
@@ -187,6 +202,17 @@ func (t *txn) exec(ctx context.Context, query string, args ...any) (int64, error
 		return 0, fmt.Errorf("rows affected: %w", err)
 	}
 	return n, nil
+}
+
+func (t *txn) insertIgnore(ctx context.Context, query string, args ...any) (int64, error) {
+	if t.s.d.InsertIgnore != nil {
+		return t.exec(ctx, t.s.d.InsertIgnore(query), args...)
+	}
+	n, err := t.exec(ctx, query, args...)
+	if t.s.d.Duplicate(err) {
+		return 0, nil
+	}
+	return n, err
 }
 
 func (t *txn) row(ctx context.Context, query string, args ...any) *sql.Row {
@@ -624,7 +650,7 @@ func (t *txn) UpdateChallenge(ctx context.Context, c *storage.Challenge) error {
 
 //nolint:gocritic // hugeParam: signature fixed by storage.Tx
 func (t *txn) InsertIdempotency(ctx context.Context, k storage.Idempotency) (bool, error) {
-	n, err := t.exec(ctx, t.s.d.InsertIgnore(`INSERT INTO idempotency_keys (application_id, idem_key, request_hash, status, response, created_at) VALUES (?, ?, ?, ?, ?, ?)`),
+	n, err := t.insertIgnore(ctx, `INSERT INTO idempotency_keys (application_id, idem_key, request_hash, status, response, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
 		k.ApplicationID, k.Key, k.RequestHash, k.Status, k.Response, us(k.CreatedAt))
 	return n == 1, err
 }
@@ -658,7 +684,7 @@ func (t *txn) PruneIdempotency(ctx context.Context, before time.Time) error {
 
 //nolint:gocritic // hugeParam: signature fixed by storage.Tx
 func (t *txn) InsertArtifacts(ctx context.Context, a storage.Artifacts) error {
-	_, err := t.exec(ctx, t.s.d.InsertIgnore(`INSERT INTO artifacts (request_id, final_pdf, evidence, final_pdf_sha256, evidence_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?)`),
+	_, err := t.insertIgnore(ctx, `INSERT INTO artifacts (request_id, final_pdf, evidence, final_pdf_sha256, evidence_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
 		a.RequestID, a.FinalPDF, a.Evidence, nullIfEmpty(a.FinalPDFSHA256), nullIfEmpty(a.EvidenceSHA256), us(a.CreatedAt))
 	return err
 }
@@ -695,7 +721,7 @@ func (t *txn) Setting(ctx context.Context, name string) ([]byte, error) {
 }
 
 func (t *txn) InsertSetting(ctx context.Context, name string, value []byte) (bool, error) {
-	n, err := t.exec(ctx, t.s.d.InsertIgnore(`INSERT INTO settings (name, value) VALUES (?, ?)`), name, value)
+	n, err := t.insertIgnore(ctx, `INSERT INTO settings (name, value) VALUES (?, ?)`, name, value)
 	return n == 1, err
 }
 

@@ -21,6 +21,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     environment:
       INKLESS_PUBLIC_URL: http://localhost:${INKLESS_PORT:-8080}
+      INKLESS_DEV: "true"
       INKLESS_DATABASE_URL: ${INKLESS_DATABASE_URL:-}
       INKLESS_BLOB_URL: ${INKLESS_BLOB_URL:-}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}

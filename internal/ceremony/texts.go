@@ -14,7 +14,7 @@ var catalog = map[string]map[string]string{
 		"code_sent":                "We emailed a code to",
 		"attempts_left":            "attempts left",
 		"review":                   "Review the document",
-		"open_tab":                 "Open the document in a new tab",
+		"open_tab":                 "Open the full document (required before signing)",
 		"digest":                   "Document fingerprint (SHA-256)",
 		"pages":                    "pages",
 		"consent_label":            "I agree",
@@ -56,7 +56,7 @@ var catalog = map[string]map[string]string{
 		"start":                    "Start",
 		"closed_signer_locked":     "Too many wrong codes were entered for this signature. Contact the application that sent you here.",
 		"msg_signer_locked":        "Too many wrong codes were entered for this signature. Contact the application that sent you here.",
-		"msg_document_not_viewed":  "Open the document before signing.",
+		"msg_document_not_viewed":  "Open the full document with the link above before signing.",
 	},
 	"pt-PT": {
 		"lang":                     "pt-PT",
@@ -71,7 +71,7 @@ var catalog = map[string]map[string]string{
 		"code_sent":                "Enviámos um código para",
 		"attempts_left":            "tentativas restantes",
 		"review":                   "Reveja o documento",
-		"open_tab":                 "Abrir o documento num novo separador",
+		"open_tab":                 "Abrir o documento completo (obrigatório antes de assinar)",
 		"digest":                   "Impressão digital do documento (SHA-256)",
 		"pages":                    "páginas",
 		"consent_label":            "Concordo",
@@ -113,7 +113,7 @@ var catalog = map[string]map[string]string{
 		"start":                    "Começar",
 		"closed_signer_locked":     "Foram introduzidos demasiados códigos errados para esta assinatura. Contacte a aplicação que o enviou para aqui.",
 		"msg_signer_locked":        "Foram introduzidos demasiados códigos errados para esta assinatura. Contacte a aplicação que o enviou para aqui.",
-		"msg_document_not_viewed":  "Abra o documento antes de assinar.",
+		"msg_document_not_viewed":  "Abra o documento completo com a ligação acima antes de assinar.",
 	},
 }
 

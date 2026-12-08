@@ -138,6 +138,9 @@ func TestProductionKeys(t *testing.T) {
 	if _, perr := signer.Production(ctx, mustStore(t), ecKey(t)); perr == nil {
 		t.Fatal("accepted a signing key that is not published")
 	}
+	if _, derr := signer.Dev(ctx, mustStore(t)); derr == nil || !strings.Contains(derr.Error(), "will not replace") {
+		t.Fatalf("development keys over published keys: %v", derr)
+	}
 	env, err := testenv.StartWith(ctx, url, keys, pki.TSA)
 	if err != nil {
 		t.Fatal(err)

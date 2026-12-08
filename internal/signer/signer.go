@@ -9,10 +9,12 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -158,6 +160,9 @@ func Production(ctx context.Context, st storage.Store, k crypto.Signer) (*Keys, 
 	if !SamePublic(keys.SealChain[0].PublicKey, k.Public()) {
 		return nil, errors.New("the published seal certificate is not for the signing key")
 	}
+	if err := checkSealCert(keys.SealChain, keys.SealRoots, time.Now()); err != nil {
+		return nil, err
+	}
 	kl, _, _ := evidence.ParseKeyList(p.KeyList)
 	for i := range kl.Keys {
 		if e := &kl.Keys[i]; e.ValidAt(time.Now()) == nil && SamePublic(e.PublicKey.Key, k.Public()) {
@@ -169,6 +174,33 @@ func Production(ctx context.Context, st storage.Store, k crypto.Signer) (*Keys, 
 	}
 	keys.Seal, keys.Evidence = k, k
 	return keys, nil
+}
+
+var oidDocumentSigning = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 3, 36}
+
+// checkSealCert applies the verifier's seal certificate rules at startup, so
+// an expired or unsuitable certificate is refused before it seals anything.
+func checkSealCert(chain []*x509.Certificate, roots *x509.CertPool, now time.Time) error {
+	leaf := chain[0]
+	switch {
+	case roots == nil:
+		return errors.New("no seal roots are published")
+	case leaf.IsCA:
+		return errors.New("the seal certificate is a CA certificate")
+	case leaf.KeyUsage&(x509.KeyUsageDigitalSignature|x509.KeyUsageContentCommitment) == 0:
+		return errors.New("the seal certificate key usage allows neither digitalSignature nor contentCommitment")
+	case len(leaf.ExtKeyUsage)+len(leaf.UnknownExtKeyUsage) > 0 && !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageAny) &&
+		!slices.ContainsFunc(leaf.UnknownExtKeyUsage, oidDocumentSigning.Equal):
+		return errors.New("the seal certificate is not valid for document signing")
+	}
+	inter := x509.NewCertPool()
+	for _, c := range chain[1:] {
+		inter.AddCert(c)
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: inter, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err != nil {
+		return fmt.Errorf("the seal certificate is not valid now under the published seal roots: %w", err)
+	}
+	return nil
 }
 
 func fromPublished(p *Published) (*Keys, error) {
@@ -277,6 +309,14 @@ func initDev(ctx context.Context, st storage.Store) error {
 		return fmt.Errorf("encode dev keys: %w", err)
 	}
 	return tx(ctx, st, func(x storage.Tx) error {
+		for _, name := range []string{setKeyList, setSealChain} {
+			if _, err := x.Setting(ctx, name); !errors.Is(err, storage.ErrNotFound) {
+				if err != nil {
+					return err
+				}
+				return errors.New("this database holds published production keys; development mode will not replace them. Set INKLESS_SIGNING_KEY or use another database")
+			}
+		}
 		ok, err := x.InsertSetting(ctx, setDev, raw)
 		if err != nil || !ok {
 			return err
