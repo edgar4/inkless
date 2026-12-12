@@ -61,6 +61,7 @@ If all six checks pass with correctly configured anchors:
 - `final.pdf` and `evidence.json` are byte-for-byte what Inkless sealed and signed.
 - `evidence.json` existed no later than the TSA's `genTime`, and it and the seal were signed with a key that was listed and not compromised at that time.
 - `final.pdf` begins with exactly the bytes the signers were shown (D0).
+- A visible signature can be copied. Treat the drawing as personal data and avoid logging form bodies.
 - Each signer's record shows a `signer.signed` event bound to D0, with consent to the recorded text version and a passed email-code challenge.
 
 The checks do **not** show that the person at the keyboard was the named person. They show that someone with the application's session and access to the signer's inbox acted.

@@ -211,7 +211,7 @@ A single host with Caddy for TLS and PostgreSQL. Point the domain's DNS at the h
 ```yaml
 services:
   inkless:
-    image: ghcr.io/edgar4/inkless:v0.1.0
+    image: ghcr.io/edgar4/inkless:v0.2.0
     restart: unless-stopped
     read_only: true
     tmpfs: [/tmp]

@@ -1,4 +1,4 @@
-// Package evidence defines the Inkless evidence package v1 (evidence.zip):
+// Package evidence defines the Inkless evidence package (evidence.zip):
 // its types, canonicalisation, event hash chain, key list and builder.
 // See docs/evidence-format.md.
 package evidence
@@ -16,7 +16,7 @@ import (
 
 // Format identifies the evidence package format; it is the value of
 // Evidence.Format and Manifest.Format.
-const Format = "inkless-evidence/1"
+const Format = "inkless-evidence/2"
 
 // Entry names of a package.
 const (
@@ -125,6 +125,7 @@ type Event struct {
 
 // SignedData is the data of a signer.signed event.
 type SignedData struct {
+	Drawing [][][]int `json:"drawing,omitempty"`
 	// DocumentSHA256 is the D0 the signer signed; it must equal
 	// Document.SHA256.
 	DocumentSHA256 string        `json:"document_sha256"`

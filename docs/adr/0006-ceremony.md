@@ -4,7 +4,7 @@ Status: accepted, date 2026-11-28
 
 ## Decision
 
-- Ceremony pages are server-rendered HTML with no JavaScript. CSP `default-src 'none'`, inline styles only, `frame-ancestors 'none'`, `no-store`, `no-referrer`.
+- Ceremony pages are server-rendered HTML with an optional same-origin drawing pad. Signing works without JavaScript. Drawn strokes are stored in the signed event and printed next to that signer on the sealed summary. CSP `default-src 'none'`, same-origin scripts and styles only, `frame-ancestors 'none'`, `no-store`, `no-referrer`.
 - The document is shown in the browser's built-in PDF viewer, framed from `/c/document.pdf`, which serves the exact stored bytes. PDF.js would add a large script dependency and its own parser surface for no gain in what the signer sees.
 - The session link (`/s/{token}`) opens once and swaps itself for an HttpOnly, SameSite=Lax cookie scoped to `/c`, valid 30 minutes. URLs carry no document or personal data.
 - Every form posts a per-session nonce. It doubles as CSRF token and as the idempotency key for sign and decline, so a retried submit returns the first outcome.

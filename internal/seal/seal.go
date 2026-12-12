@@ -36,7 +36,8 @@ type Options struct {
 	// At is the signing time recorded in the signature dictionary.
 	At time.Time
 	// Summary, if set, is added as a final page; the first line is its title.
-	Summary []string
+	Summary  []string
+	Drawings map[int][][][]int
 }
 
 // Seal returns original followed by an incremental update carrying the
@@ -87,7 +88,7 @@ func apply(ctx context.Context, original []byte, o *Options) ([]byte, error) {
 		CertificateChains: [][]*x509.Certificate{o.Chain},
 		Context:           ctx,
 	}
-	summary := summaryPage(o.Summary)
+	summary := summaryPage(o.Summary, o.Drawings)
 	data.PreSignCallback = func(c *sign.SignContext) error {
 		if o.TSAURL != "" {
 			c.SignatureMaxLength += tsaHexBudget

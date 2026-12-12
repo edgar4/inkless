@@ -115,6 +115,10 @@ func TestPackage(t *testing.T) {
 	}{
 		{"valid", valid.Zip, trust(valid), nil},
 		{
+			"manifest version mismatch", rewrite(t, valid.Zip, evidence.FileEvidence, replace(evidence.Format, "inkless-evidence/1")), trust(valid),
+			map[string]verify.Status{verify.CheckPackage: F, verify.CheckEvidence: F},
+		},
+		{
 			"original byte changed", rewrite(t, valid.Zip, evidence.FileOriginal, flipByte(inText)), trust(valid),
 			map[string]verify.Status{verify.CheckDocument: F},
 		},

@@ -21,9 +21,12 @@ var pageHTML string
 //go:embed style.css
 var baseCSS string
 
+//go:embed signature.js
+var signatureJS string
+
 const defaultBrand = "#1f4e79"
 
-const pageCSP = "default-src 'none'; style-src 'self'; frame-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+const pageCSP = "default-src 'none'; style-src 'self'; script-src 'self'; frame-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
 
 const formLimit = 16 << 10
 
@@ -51,6 +54,11 @@ func Register(mux *http.ServeMux, s *service.Service, opts Options) {
 	mux.HandleFunc("POST /s/{token}", u.open)
 	mux.HandleFunc("GET /c", u.show)
 	mux.HandleFunc("GET /c/style.css", u.style)
+	mux.HandleFunc("GET /c/signature.js", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write([]byte(signatureJS))
+	})
 	mux.HandleFunc("GET /c/document.pdf", u.document)
 	mux.HandleFunc("POST /c/code", u.code)
 	mux.HandleFunc("POST /c/verify", u.verify)
@@ -224,10 +232,15 @@ func (u *ui) verify(w http.ResponseWriter, r *http.Request) {
 
 func (u *ui) submit(decline bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, formLimit)
+		r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "Invalid form", http.StatusBadRequest)
+			return
+		}
 		err := u.s.Submit(r.Context(), secret(r), &service.Submission{
 			Nonce:          r.PostFormValue("nonce"),
 			Decline:        decline,
+			Drawing:        r.PostFormValue("drawing"),
 			Consent:        r.PostFormValue("consent") == "yes",
 			DocumentSHA256: r.PostFormValue("document_sha256"),
 			Reason:         strings.TrimSpace(r.PostFormValue("reason")),

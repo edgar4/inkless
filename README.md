@@ -5,7 +5,9 @@
 
 Inkless is a self-hosted document-signing service and an offline verification library, written in Go.
 
-Your application uploads a PDF and names the signers. Inkless runs the signing ceremony: review, consent, an emailed code, then sign or decline. It then seals the final PDF (PAdES with an RFC 3161 timestamp) and produces an evidence package. Anyone holding the published trust data can verify the package without contacting Inkless. Use it when signatures must stay in your own infrastructure and be checkable for years without depending on a vendor.
+Your application uploads a PDF and names the signers. Each signer verifies their email, opens the full document and chooses whether to sign. On the review page, **Draw your signature** lets them add a handwritten mark with a mouse, pen or finger. **Clear signature** lets them start over. Drawing is optional.
+
+Inkless prints each mark below the signer's name on the signing summary. It seals the final PDF (PAdES with an RFC 3161 timestamp) and produces an evidence package. Anyone holding the published trust data can verify the package without contacting Inkless. Use it when signatures must stay in your own infrastructure and be checkable for years without depending on a vendor.
 
 ```mermaid
 flowchart LR
@@ -86,6 +88,6 @@ To sign several PDFs as one document, `c.UploadDocuments(ctx, [][]byte{a, b}, ke
 
 ## Status
 
-`v0.1.0`, the first release. The API and the evidence format may still change before v1; every change is recorded in [integration.md](docs/integration.md#contract-changes). The PAdES seal is validated as baseline B-T with the EU DSS validator ([ADR 0007](docs/adr/0007-strict-pades.md)). Choosing a timestamp authority and a seal certificate for production is covered in [key management](docs/key-management.md).
+In `v0.2.0`, upgrade verifiers before servers. The new verifier reads both evidence formats. See the [upgrade notes](docs/integration.md#contract-changes) for operator changes. The API and the evidence format may still change before v1; every change is recorded in [integration.md](docs/integration.md#contract-changes). The PAdES seal is validated as baseline B-T with the EU DSS validator ([ADR 0007](docs/adr/0007-strict-pades.md)). Choosing a timestamp authority and a seal certificate for production is covered in [key management](docs/key-management.md).
 
 Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Licensed under the [Apache License 2.0](LICENSE).

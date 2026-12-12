@@ -60,6 +60,15 @@
     <form method="post" action="/c/sign">
       <input type="hidden" name="nonce" value="{{.Nonce}}">
       <input type="hidden" name="document_sha256" value="{{.DocumentSHA256}}">
+      <details class="drawing" hidden>
+        <summary>{{.T.draw}}</summary>
+        <p>{{.T.print}}</p>
+        <canvas id="signature" width="720" height="216" aria-label="{{.T.draw}}"></canvas>
+        <input type="hidden" name="drawing" autocomplete="off">
+        <p role="alert" hidden>{{.T.redraw}}</p>
+        <button type="button" class="secondary">{{.T.clear}}</button>
+      </details>
+      <script src="/c/signature.js" defer></script>
       <div class="consent">
         <p>{{.ConsentText}}</p>
         <label><input type="checkbox" name="consent" value="yes" required> {{.T.consent_label}}</label>

@@ -1,8 +1,8 @@
-# Evidence package format v1
+# Evidence package format v2
 
 For anyone who stores, parses or independently verifies Inkless evidence packages. This page specifies the contents of `evidence.zip`, the canonical `evidence.json`, the event hash chain, the evidence signature and the signed key list.
 
-Identifier: `inkless-evidence/1`. The `evidence` package parses this format, `internal/pack` produces it, and `verify` checks it. The format is a draft until v0.1.0; after that, any change needs a new format version.
+Inkless v0.2.0 writes `inkless-evidence/2` in both the manifest and evidence. These values must match. The verifier also accepts `inkless-evidence/1`. Upgrade verifiers first because older versions reject v2 packages, even when nobody draws. [ADR 0012](adr/0012-printed-signatures.md) describes the change.
 
 ## What the package proves
 
@@ -43,7 +43,7 @@ The manifest is not signed. It detects accidental damage and lists contents. Int
 
 ```json
 {
-  "format": "inkless-evidence/1",
+  "format": "inkless-evidence/2",
   "created_at": "RFC 3339 UTC",
   "application": {"name": "..."},
   "request": {"id": "...", "external_ref": "...", "routing": "parallel|sequential",
@@ -64,8 +64,11 @@ Event types are the API event types (`request.issued`, `signer.ready`, `signer.v
  "consent": {"version": "...", "accepted": true},
  "challenge": {"method": "email_code", "result": "passed", "attempts": 1},
  "assertion": {"subject": "...", "email": "...", "method": "...", "authenticated_at": "...", "assurance": "..."},
+ "drawing": [[[40,100],[65,48],[80,120]],[[35,128],[110,128]]],
  "ip": "...", "user_agent": "..."}
 ```
+
+In v2, `drawing` is optional. Each stroke is a nonempty array of integer `[x,y]` points measured from the top left of a 720 × 216 pad. Coordinates include both endpoints. At most 1,024 points are allowed in total and at least one stroke must move. Inkless omits the field for an empty pad. Anyone with the package can read the strokes. The seal covers the rendered mark in the PDF, and the event hash chain covers the coordinates.
 
 `assertion` is stored as received from the application.
 

@@ -4,6 +4,8 @@ info:
   version: "1"
   description: |
     Document signing with independently verifiable evidence.
+    The signing page offers an optional drawing pad. Strokes appear in the signed PDF and in
+    inkless-evidence/2 packages. Session requests and webhook payloads contain no strokes.
 
     **Authentication.** Every `/v1` request carries `Authorization: Bearer <api key>`. A missing or unknown key is `401 unauthorized`. Resources belong to the application that owns the key; another application's resource is `404 not_found`.
 

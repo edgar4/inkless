@@ -79,9 +79,10 @@ func (s *Service) Finalize(ctx context.Context, id string) error {
 	}
 	keys, now := s.cfg.Keys, s.now()
 	s.log.Info("key use", "key", "seal", "subject", keys.SealChain[0].Subject.CommonName, "request_id", id)
+	lines, drawings := summary(v, appName, events)
 	final, err := seal.Seal(ctx, original, seal.Options{
 		Signer: keys.Seal, Chain: keys.SealChain, TSAURL: s.cfg.TSAURL, At: now,
-		Summary: summary(v, appName, events),
+		Summary: lines, Drawings: drawings,
 	})
 	if err != nil {
 		return fmt.Errorf("seal: %w", err)
@@ -131,7 +132,9 @@ func (s *Service) Finalize(ctx context.Context, id string) error {
 	return err
 }
 
-func summary(v *client.SigningRequest, appName string, events []evidence.Event) []string {
+func summary(v *client.SigningRequest, appName string, events []evidence.Event) (lines []string, drawings map[int][][][]int) {
+	drawings = map[int][][][]int{}
+	bySigner := map[string][][][]int{}
 	utc := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05 UTC") }
 	method := map[string]string{}
 	for _, e := range events {
@@ -140,19 +143,23 @@ func summary(v *client.SigningRequest, appName string, events []evidence.Event) 
 			var a client.Assertion
 			if json.Unmarshal(e.Data, &d) == nil && json.Unmarshal(d.Assertion, &a) == nil {
 				method[e.Signer] = a.Method
+				if validDrawing(d.Drawing) {
+					bySigner[e.Signer] = d.Drawing
+				}
 			}
 		}
 	}
-	lines := []string{
+	lines = []string{
 		"Signing summary",
 		fmt.Sprintf("Request %s from %s, completed %s.", v.ID, appName, utc(*v.EndedAt)),
 		fmt.Sprintf("Document SHA-256 (D0): %s, %d page(s). The pages before this one are the reviewed document, byte for byte.", v.Document.SHA256, v.Document.Pages),
 		"",
 	}
 	for _, sg := range v.Signers {
+		drawings[len(lines)] = bySigner[sg.Ref]
 		lines = append(lines, fmt.Sprintf("%d. %s <%s> signed at %s. %s identified the signer (method: %s); Inkless verified the email address with a one-time code; consent text %s was accepted.",
 			sg.Order, sg.Name, sg.Email, utc(*sg.SignedAt), appName, method[sg.Ref], v.ConsentVersion))
 	}
 	return append(lines, "",
-		"Inkless applied the electronic seal to this file as the certificate holder. The seal proves that Inkless issued this file and its evidence package unchanged; it is not a signature created by the people listed. What links each person to their action is recorded as events in the evidence package (evidence.zip), which anyone can check offline with inkless verify.")
+		"Inkless applied the electronic seal to this file as the certificate holder. The seal proves that Inkless issued this file and its evidence package unchanged; it is not a signature created by the people listed. What links each person to their action is recorded as events in the evidence package (evidence.zip), which anyone can check offline with inkless verify."), drawings
 }

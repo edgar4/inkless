@@ -17,6 +17,7 @@ import (
 	"github.com/edgar4/inkless/client"
 	"github.com/edgar4/inkless/evidence"
 	"github.com/edgar4/inkless/internal/mail"
+
 	"github.com/edgar4/inkless/storage"
 )
 
@@ -519,6 +520,7 @@ func (s *Service) Document(ctx context.Context, secret, ip, ua string, full bool
 // Submission is a signer's form submission with the request metadata that
 // is recorded as evidence.
 type Submission struct {
+	Drawing string
 	// Nonce is the form nonce of the session.
 	Nonce string
 	// Decline declines instead of signing.
@@ -618,6 +620,11 @@ func (s *Service) Submit(ctx context.Context, secret string, sub *Submission) er
 			if !sub.Consent {
 				return errf(422, "consent_required", "consent is required to sign")
 			}
+			if sub.Drawing != "" {
+				if json.Unmarshal([]byte(sub.Drawing), &data.Drawing) != nil || !validDrawing(data.Drawing) {
+					return errf(422, "invalid_request", "invalid signature drawing")
+				}
+			}
 			sg.State, sg.SignedAt = client.SignerSigned, &t.now
 			if err := t.event(client.EventSignerSigned, sg.Ref, data); err != nil {
 				return err
@@ -696,4 +703,24 @@ func codeMessage(to, app, locale, code string) mail.Message {
 		To: to, Subject: "Your signing code",
 		Text: fmt.Sprintf("Your code to sign a document from %s is %s. It is valid for 10 minutes. If you did not expect this email, ignore it.", app, code),
 	}
+}
+
+func validDrawing(d [][][]int) bool {
+	count := 0
+	moved := false
+	for _, stroke := range d {
+		count += len(stroke)
+		if len(stroke) == 0 || count > 1024 {
+			return false
+		}
+		for i, p := range stroke {
+			if len(p) != 2 || p[0] < 0 || p[0] > 720 || p[1] < 0 || p[1] > 216 {
+				return false
+			}
+			if i > 0 && (p[0] != stroke[0][0] || p[1] != stroke[0][1]) {
+				moved = true
+			}
+		}
+	}
+	return moved
 }
