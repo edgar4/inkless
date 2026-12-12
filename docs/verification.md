@@ -4,6 +4,8 @@ For anyone checking an Inkless evidence package or sealed PDF: relying parties, 
 
 `inkless verify` and the `verify` package check an evidence package or a sealed PDF offline. They make no network calls.
 
+Use v0.2.0 or later for both v1 and v2 packages. The signed event can include the strokes shown on the PDF summary. Verification checks the integrity of the event and the sealed file. It cannot authenticate handwriting or validate a paper printout.
+
 ```
 inkless verify [-root THUMBPRINT] [-keys keys.json]... [-seal-ca seal-ca.pem] [-tsa-ca tsa-ca.pem] [-json] <evidence.zip | final.pdf>
 ```

@@ -19,7 +19,7 @@ const maxSummaryLines = 60
 // summaryPage returns a pre-sign callback that appends A4 pages with the
 // given lines to the page tree, inside the seal's incremental update. The
 // first line is the title; long text continues on further pages.
-func summaryPage(lines []string) func(*sign.SignContext) error {
+func summaryPage(lines []string, drawings map[int][][][]int) func(*sign.SignContext) error {
 	return func(c *sign.SignContext) error {
 		root := c.PDFReader.Trailer().Key("Root").Key("Pages")
 		rootID := root.GetPtr().GetID()
@@ -42,7 +42,7 @@ func summaryPage(lines []string) func(*sign.SignContext) error {
 			return err
 		}
 		var pages []uint32
-		for _, content := range summaryContents(lines) {
+		for _, content := range summaryContents(lines, drawings) {
 			contents, cerr := add(fmt.Appendf(nil, "<< /Length %d >>\nstream\n%s\nendstream", len(content), content))
 			if cerr != nil {
 				return cerr
@@ -92,32 +92,55 @@ func summaryPage(lines []string) func(*sign.SignContext) error {
 	}
 }
 
-func summaryContents(lines []string) [][]byte {
-	var wrapped []string
-	for _, l := range lines {
-		wrapped = append(wrapped, wrap(l, 95)...)
-	}
+func summaryContents(lines []string, drawings map[int][][][]int) [][]byte {
 	var pages [][]byte
-	for first, rest := true, wrapped; first || len(rest) > 0; first = false {
-		n := min(maxSummaryLines, len(rest))
-		var b bytes.Buffer
-		b.WriteString("BT 56 780 Td 13 TL")
-		for i, l := range rest[:n] {
-			switch {
-			case first && i == 0:
-				b.WriteString(" /F2 15 Tf")
-			case first && i == 1:
-				b.WriteString(" /F1 9.5 Tf T*")
-			case !first && i == 0:
-				b.WriteString(" /F1 9.5 Tf")
-			}
-			b.WriteString(" (")
-			b.Write(pdfText(l))
-			b.WriteString(") Tj T*")
-		}
-		b.WriteString(" ET")
+	var b bytes.Buffer
+	row := 0
+	flush := func() {
 		pages = append(pages, b.Bytes())
-		rest = rest[n:]
+		b = bytes.Buffer{}
+		row = 0
+	}
+	for i, line := range lines {
+		wrapped := wrap(line, 95)
+		drawing := drawings[i]
+		valid := len(drawing) > 0
+		if valid && row > 0 && row+len(wrapped)+6 > maxSummaryLines {
+			flush()
+		}
+		for j, text := range wrapped {
+			if row == maxSummaryLines {
+				flush()
+			}
+			font := "/F1 9.5"
+			if i == 0 && j == 0 {
+				font = "/F2 15"
+			}
+			fmt.Fprintf(&b, "BT %s Tf 56 %d Td (%s) Tj ET\n", font, 780-row*13, pdfText(text))
+			row++
+			if i == 0 && j == 0 {
+				row++
+			}
+		}
+		if !valid {
+			continue
+		}
+		if row+6 > maxSummaryLines {
+			flush()
+		}
+		fmt.Fprintf(&b, "q 0.25 0 0 -0.25 56 %d cm 0.08 0.17 0.31 RG 3 w 1 J 1 j\n", 780-row*13)
+		for _, stroke := range drawing {
+			fmt.Fprintf(&b, "%d %d m ", stroke[0][0], stroke[0][1])
+			for _, p := range stroke {
+				fmt.Fprintf(&b, "%d %d l ", p[0], p[1])
+			}
+			b.WriteString("S\n")
+		}
+		b.WriteString("Q\n")
+		row += 6
+	}
+	if row > 0 {
+		flush()
 	}
 	return pages
 }

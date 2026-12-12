@@ -14,3 +14,8 @@
   .consent { background: #f7f8fa; padding: 12px; border-radius: 6px; }
   footer { color: #666; font-size: 13px; padding: 0 16px 24px; max-width: 860px; margin: 0 auto; }
   details { margin-top: 16px; }
+  .drawing { margin: 0 0 18px; }
+  .drawing summary { cursor: pointer; color: var(--brand); font-weight: 600; }
+  .drawing canvas { display: block; width: min(100%, 480px); height: auto; outline: 1px solid #aeb8c2; border-radius: 6px; touch-action: none; cursor: crosshair; }
+  .drawing button { margin-top: 12px; padding: 6px 12px; }
+  .drawing [role=alert] { color: #b3261e; }

@@ -59,6 +59,7 @@ func TestAcceptance(t *testing.T) {
 				{"ConcurrentSigningParallelSigners", testConcurrentSigningParallelSigners},
 				{"SubmitRetryIsIdempotent", testSubmitRetryIsIdempotent},
 				{"SequentialTurn", testSequentialTurn},
+				{"PrintedSignature", testPrintedSignature},
 				{"Decline", testDecline},
 				{"ReturnURLMustBeAllowed", testReturnURLMustBeAllowed},
 				{"IdempotencyKeys", testIdempotencyKeys},
@@ -793,7 +794,7 @@ func testCeremonyPolicy(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, env.URL+"/c", http.NoBody)
 	page, err := b.Get("/c")
 	status(t, page, err, http.StatusOK)
-	if strings.Contains(page.Body, "<style") || strings.Contains(page.Body, "<script") || strings.Contains(page.Body, " style=") {
+	if strings.Contains(page.Body, "<style") || strings.Contains(strings.Replace(page.Body, `<script src="/c/signature.js" defer></script>`, "", 1), "<script") || strings.Contains(page.Body, " style=") {
 		t.Fatal("ceremony page has inline script or style")
 	}
 	_, h, _ := send(t, req)
@@ -807,5 +808,29 @@ func testCeremonyPolicy(t *testing.T) {
 	status(t, css, err, http.StatusOK)
 	if !strings.Contains(css.Body, "--brand") {
 		t.Error("stylesheet lacks the brand color")
+	}
+}
+
+func testPrintedSignature(t *testing.T) {
+	c, _ := newApp(t, "")
+	r := issued(t, c, "parallel", 1)
+	b := ready(t, c, r, "s1")
+	form := url.Values{"consent": {"yes"}}
+	for _, bad := range []string{"[]", "[[[0,0],[721,1]]]", "[[[1,2]]]", "[[[0,0],[2]]]", "[[[0,0]," + strings.Repeat("[2,3],", 1023) + "[1,2]]]"} {
+		form.Set("drawing", bad)
+		resp, err := b.Post("/c/sign", form)
+		status(t, resp, err, http.StatusUnprocessableEntity)
+	}
+	form.Set("drawing", "[[[25,80],[60,12],[72,98]],[[48,34],[97,22]]]")
+	resp, err := b.Post("/c/sign", form)
+	status(t, resp, err, http.StatusSeeOther)
+	eventually(t, "sealed drawing", func() bool { return get(t, c, r.ID).ArtifactsReady })
+	final, err := c.Artifact(t.Context(), r.ID, "final.pdf")
+	if err != nil || !bytes.Contains(final, []byte("60 12 l 72 98 l S")) || !bytes.Contains(final, []byte("48 34 m")) {
+		t.Fatalf("missing drawing: %v", err)
+	}
+	pkg, err := c.Artifact(t.Context(), r.ID, "evidence.zip")
+	if err != nil || verify.Package(pkg, env.VerifyOptions()).Result != verify.Passed {
+		t.Fatalf("verification failed: %v", err)
 	}
 }

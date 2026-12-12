@@ -34,7 +34,7 @@ func checkPackage(files map[string][]byte, ev *evidence.Evidence) Check {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return check(CheckPackage, Failed, "%s: %v", evidence.FileManifest, err)
 	}
-	if m.Format != evidence.Format {
+	if m.Format != evidence.Format && m.Format != "inkless-evidence/1" {
 		return check(CheckPackage, Failed, "unknown format %q", m.Format)
 	}
 	var problems []string
@@ -59,6 +59,9 @@ func checkPackage(files map[string][]byte, ev *evidence.Evidence) Check {
 		if _, ok := files[name]; !ok && name != evidence.FileManifest {
 			problems = append(problems, name+" listed but absent")
 		}
+	}
+	if ev != nil && ev.Format != m.Format {
+		problems = append(problems, "manifest format differs from evidence")
 	}
 	if ev != nil && ev.Request.ID != m.RequestID {
 		problems = append(problems, "manifest request_id differs from evidence")
@@ -88,7 +91,7 @@ func checkEvidence(files map[string][]byte, ev *evidence.Evidence, evErr error, 
 		return fail("%v", evErr)
 	}
 	raw := files[evidence.FileEvidence]
-	if ev.Format != evidence.Format {
+	if ev.Format != evidence.Format && ev.Format != "inkless-evidence/1" {
 		return fail("unknown format %q", ev.Format)
 	}
 	if canon, err := jcs.Transform(raw); err != nil || !bytes.Equal(canon, raw) {
