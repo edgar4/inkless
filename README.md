@@ -3,91 +3,92 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/edgar4/inkless.svg)](https://pkg.go.dev/github.com/edgar4/inkless)
 [![ci](https://github.com/edgar4/inkless/actions/workflows/ci.yml/badge.svg)](https://github.com/edgar4/inkless/actions/workflows/ci.yml)
 
-Inkless is a self-hosted document-signing service and an offline verification library, written in Go.
+Inkless lets people sign PDFs from your app. You run it on your own server and keep the signed documents. If you ever take the server offline, you can still check whether a document has changed since it was signed.
 
-Your application uploads a PDF and names the signers. Each signer verifies their email, opens the full document and chooses whether to sign. On the review page, **Draw your signature** lets them add a handwritten mark with a mouse, pen or finger. **Clear signature** lets them start over. Drawing is optional unless the sender [places signature fields](docs/integration.md#placing-signatures) on the document.
+## How signing works
 
-Inkless prints each mark below the signer's name on the signing summary. It seals the final PDF (PAdES with an RFC 3161 timestamp) and produces an evidence package. Anyone holding the published trust data can verify the package without contacting Inkless. Use it when signatures must stay in your own infrastructure and be checkable for years without depending on a vendor.
+Imagine a landlord and a tenant signing a lease.
 
-```mermaid
-flowchart LR
-  App[Your application] -->|API, webhooks| Inkless
-  Signer((Signer)) -->|link, verification, consent| Inkless
-  Inkless --> DB[(SQLite, PostgreSQL or MySQL)]
-  Inkless -->|sign| KMS[Key provider: OpenBao, Vault, AWS KMS or file]
-  Inkless -->|timestamp| TSA[TSA]
-  Inkless --> Out[final.pdf + evidence.zip]
-  Out -.->|offline| Verify[inkless verify]
-```
+1. Your app sends Inkless the lease and both people's names and email addresses. You can have them sign in order or let either person go first.
+2. Each person follows a link from your app, enters a code they receive by email and opens the full lease. They can sign or decline.
+3. Once both have signed, Inkless adds a signing summary, seals the PDF and gets a timestamp. Your app can download two files.
 
-## What it guarantees
+| File | What's inside |
+| --- | --- |
+| `final.pdf` | The lease with a summary showing who signed and when. |
+| `evidence.zip` | The signed PDF and a record of how each person was verified, what they agreed to and when they signed. |
 
-When verification passes with correctly configured trust anchors:
+People can draw their signature with a mouse, pen or finger. If you [choose where signatures go](docs/integration.md#placing-signatures), each person draws once and Inkless fills in all their spots. Otherwise, drawing is optional.
 
-- `final.pdf` and the evidence are byte-for-byte what Inkless sealed and signed, and `final.pdf` begins with exactly the bytes the signers were shown.
-- The evidence existed no later than the timestamp, signed by a key that was valid and not compromised at that time.
-- For each signer, the evidence records consent, the verification source (email code or [verified application session](docs/integration.md#reuse-a-verified-login-and-review)) and a sign event bound to the document.
+If your app already verifies people and shows them the full PDF, you can [reuse those steps](docs/integration.md#reuse-a-verified-login-and-review).
 
-It does **not** prove who was at the keyboard, only that someone with your application's session and access to the signer's inbox acted. The assurance level is an email-verified simple electronic signature. Inkless makes no claim about legal effect. See the [threat model](docs/threat-model.md).
+## Try it locally
 
-## Install
+You’ll need Git and Go 1.27 or later.
 
 ```bash
-go install github.com/edgar4/inkless/cmd/inkless@latest   # Go 1.27+
-docker pull ghcr.io/edgar4/inkless:<version>              # signed multi-arch image
-docker compose up                                         # from a clone: dev stack, mail in Mailpit at :8025
+git clone https://github.com/edgar4/inkless.git
+cd inkless
+go run ./examples/e2e -out tmp/demo
 ```
 
-Release binaries with checksums are attached to each [GitHub release](https://github.com/edgar4/inkless/releases).
+The example plays both the landlord and the tenant, then checks the signed files. When you see `artifacts verified`, open `tmp/demo/final.pdf` to see the result. The demo uses test data and needs no email account or separate server.
 
-## Set up
+## Connect your app
+
+[Download Inkless](https://github.com/edgar4/inkless/releases) or install it with Go.
 
 ```bash
-inkless serve                                    # dev mode: http://127.0.0.1:8080, SQLite, synthetic keys, codes in the log
+go install github.com/edgar4/inkless/cmd/inkless@latest
+```
+
+Start the development server.
+
+```bash
+inkless serve
+```
+
+It listens at `http://127.0.0.1:8080`, uses SQLite and prints email codes in the terminal. It uses test keys, so keep it for development.
+
+In another terminal, register your app. Replace the sample addresses with your app's address and the URL where it receives updates.
+
+```bash
 inkless apps create -name "My App" -origin http://localhost:3000 -webhook-url http://localhost:3000/hooks
 ```
 
-Production needs `INKLESS_PUBLIC_URL` (https), `INKLESS_SIGNING_KEY` (an OpenBao or Vault Transit key, an AWS KMS key or a key file), `INKLESS_SMTP_URL` and `INKLESS_TSA_URL`. Set `INKLESS_DATABASE_URL` for PostgreSQL or MySQL and `INKLESS_BLOB_URL` for S3 (documents are stored on local disk by default). There is no config file. [Production setup](docs/production.md) walks through getting each prerequisite and running behind TLS. The full table and the key setup are in [operations](docs/operations.md) and [key management](docs/key-management.md).
+Save the app ID, API key and webhook secret. Inkless shows them only once.
 
-Verify a package offline, here the committed synthetic fixture:
+Follow the [integration guide](docs/integration.md) to upload a PDF, create signing links and download the finished files. You can use the [Go client](examples/client/main.go) or call the [HTTP API](api/openapi.yaml) from any language.
+
+To sign several PDFs together, upload them in order or combine them locally with `inkless merge -out lease.pdf agreement.pdf appendix.pdf`.
+
+Prefer Docker? Run `docker compose up` from the repository. Open [Mailpit](http://localhost:8025) to read test emails.
+
+## Check a signed document offline
+
+You can check the seal on a PDF by itself. To check the signing history too, keep the evidence package and [get the verification files](docs/verification.md#trust-inputs) separately from the server operator.
+
+Try this with the sample package included in the repository.
 
 ```bash
 inkless verify -root "$(cat testdata/fixture/root.txt)" -seal-ca testdata/fixture/seal-ca.pem \
   -tsa-ca testdata/fixture/tsa-ca.pem testdata/fixture/evidence.zip
 ```
 
-## Integrate
+A `passed` result means the final PDF contains the original document the signers saw, the sealed files are unchanged and the timestamp confirms the evidence existed by that time. An `indeterminate` result means Inkless couldn't complete every check.
 
-```go
-c := client.New("https://sign.example.test", apiKey)
-doc, _ := c.UploadDocument(ctx, pdf, client.IdempotencyKey())
-req, _ := c.CreateSigningRequest(ctx, client.CreateSigningRequest{
-	DocumentID: doc.ID, Routing: client.RoutingParallel, ExpiresAt: time.Now().Add(7 * 24 * time.Hour),
-	Signers: []client.SignerInput{{Ref: "buyer", Name: "Synthetic Buyer", Email: "buyer@example.test", Order: 1}},
-}, client.IdempotencyKey())
-req, _ = c.Issue(ctx, req.ID, client.IdempotencyKey())
-```
+Inkless seals the PDF. The signing record shows how each person was verified and when they agreed to sign. It can't tell you who was at the keyboard or authenticate handwriting. Inkless makes no claim about the legal effect of a signature. See [what verification checks](docs/verification.md) and [what it can't prove](docs/threat-model.md).
 
-To sign several PDFs as one document, `c.UploadDocuments(ctx, [][]byte{a, b}, key)` merges them in order; `inkless merge -out out.pdf a.pdf b.pdf` does the same locally. Error handling is omitted for brevity. Sessions, webhooks and reconciliation are in the [integration guide](docs/integration.md); a complete program is in [examples/client](examples/client/main.go).
+## Run Inkless on your own server
 
-## Documentation
+The [production guide](docs/production.md) walks you through HTTPS, email delivery, signing keys and timestamps. You can keep documents on disk or use S3, and choose SQLite, PostgreSQL or MySQL.
 
-| Page | Contents |
-|---|---|
-| [integration.md](docs/integration.md) | API flow, idempotency, webhooks, reconciliation, Go client, contract changes |
-| [production.md](docs/production.md) | Production setup step by step: signing key, root key, CA, TSA, SMTP and DNS, database, Docker Compose with Caddy |
-| [operations.md](docs/operations.md) | Configuration, Docker, deployment, storage drivers, limits, retention |
-| [key-management.md](docs/key-management.md) | Root key, signing key providers, seal certificate, rotation, compromise |
-| [verification.md](docs/verification.md) | `inkless verify`, trust inputs, each check |
-| [evidence-format.md](docs/evidence-format.md) | `evidence.zip` layout, canonical JSON, JWS, key list |
-| [threat-model.md](docs/threat-model.md) | Guarantees, threats, mitigations, residual risks |
-| [architecture.md](docs/architecture.md) | Packages, dependency rules, request lifecycle, concurrency |
-| [adr/](docs/adr) | Architecture decisions |
-| [api/openapi.yaml](api/openapi.yaml) | API v1 contract |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Development, `make` targets, tests |
+- [Run the published Docker image](docs/operations.md#docker)
+- [Configure storage, backups and retention](docs/operations.md)
+- [Set up and rotate signing keys](docs/key-management.md)
+- [See how the PAdES seal works](docs/adr/0007-strict-pades.md) and [explore the evidence package](docs/evidence-format.md)
+- [Explore the architecture](docs/architecture.md) and [design decisions](docs/adr)
 
-## Status
+Before v1, the API and evidence format may change. Check the [upgrade notes](docs/integration.md#contract-changes) before updating. If you're upgrading from before v0.2.0, update verifiers first.
 
-In `v0.2.0`, upgrade verifiers before servers. The new verifier reads both evidence formats. See the [upgrade notes](docs/integration.md#contract-changes) for operator changes. The API and the evidence format may still change before v1; every change is recorded in [integration.md](docs/integration.md#contract-changes). The PAdES seal is validated as baseline B-T with the EU DSS validator ([ADR 0007](docs/adr/0007-strict-pades.md)). Choosing a timestamp authority and a seal certificate for production is covered in [key management](docs/key-management.md).
-
-Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Licensed under the [Apache License 2.0](LICENSE).
+[Contribute](CONTRIBUTING.md) · [Report a security issue privately](SECURITY.md) · [Apache 2.0 license](LICENSE)
