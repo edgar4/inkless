@@ -141,12 +141,17 @@ func summary(v *client.SigningRequest, appName string, events []evidence.Event) 
 	bySigner = map[string][][][]int{}
 	utc := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05 UTC") }
 	method := map[string]string{}
+	verification := map[string]string{}
 	for _, e := range events {
 		if e.Type == client.EventSignerSigned {
 			var d evidence.SignedData
 			var a client.Assertion
 			if json.Unmarshal(e.Data, &d) == nil && json.Unmarshal(d.Assertion, &a) == nil {
 				method[e.Signer] = a.Method
+				verification[e.Signer] = "Inkless verified the email address with a one-time code"
+				if d.Challenge.Method == client.AssuranceAppSession {
+					verification[e.Signer] = "Inkless relied on a verified application session"
+				}
 				if validDrawing(d.Drawing) {
 					bySigner[e.Signer] = d.Drawing
 				}
@@ -161,8 +166,8 @@ func summary(v *client.SigningRequest, appName string, events []evidence.Event) 
 	}
 	for _, sg := range v.Signers {
 		drawings[len(lines)] = bySigner[sg.Ref]
-		lines = append(lines, fmt.Sprintf("%d. %s <%s> signed at %s. %s identified the signer (method: %s); Inkless verified the email address with a one-time code; consent text %s was accepted.",
-			sg.Order, sg.Name, sg.Email, utc(*sg.SignedAt), appName, method[sg.Ref], v.ConsentVersion))
+		lines = append(lines, fmt.Sprintf("%d. %s <%s> signed at %s. %s identified the signer (method: %s); %s; consent text %s was accepted.",
+			sg.Order, sg.Name, sg.Email, utc(*sg.SignedAt), appName, method[sg.Ref], verification[sg.Ref], v.ConsentVersion))
 	}
 	return append(lines, "",
 		"Inkless applied the electronic seal to this file as the certificate holder. The seal proves that Inkless issued this file and its evidence package unchanged; it is not a signature created by the people listed. What links each person to their action is recorded as events in the evidence package (evidence.zip), which anyone can check offline with inkless verify."), drawings, bySigner

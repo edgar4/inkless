@@ -10,15 +10,17 @@ import (
 	"github.com/edgar4/inkless/storage"
 )
 
+func fieldConsent(version string) bool { return version == client.FieldConsent || version == "v4" }
+
 func signatureFields(version string, metadata json.RawMessage) ([]client.SignatureField, error) {
-	if version != client.FieldConsent {
+	if !fieldConsent(version) {
 		return nil, nil
 	}
 	var layout struct {
 		Fields []client.SignatureField `json:"signature_fields"`
 	}
 	if err := json.Unmarshal(metadata, &layout); err != nil || len(layout.Fields) == 0 || len(layout.Fields) > 50 {
-		return nil, errf(422, "invalid_request", "v2 requires 1 to 50 signature_fields in metadata")
+		return nil, errf(422, "invalid_request", "field consent requires 1 to 50 signature_fields in metadata")
 	}
 	return layout.Fields, nil
 }

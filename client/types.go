@@ -27,8 +27,12 @@ const (
 )
 
 // AssuranceEmailCode is the signer authentication method that sends a code
-// by email. It is the only assurance value and the default.
-const AssuranceEmailCode = "email_code"
+// by email. It is the default.
+const (
+	AssuranceEmailCode  = "email_code"
+	AssuranceAppSession = "app_session"
+	AssuranceAppReview  = "app_review"
+)
 
 // Signer states.
 const (

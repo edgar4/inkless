@@ -13,7 +13,9 @@ inkless apps create -name "My App (dev)" -origin http://localhost:3000 -webhook-
 
 `apps create` prints the application id, API key and webhook secret once. `apps rotate-key` replaces the API key immediately. `apps rotate-secret -overlap 24h` adds a new webhook secret; deliveries are signed with every unexpired secret, so receivers can switch within the overlap. In development mode, codes are written to the service log instead of emailed.
 
-## Flow
+## Default email code flow
+
+For the optional application session flow, see [Reuse a verified login and review](#reuse-a-verified-login-and-review).
 
 1. `POST /v1/documents` with the PDF (`Content-Type: application/pdf`) and `X-Expected-SHA256`. Encrypted, already signed and oversize PDFs are rejected. To sign several PDFs as one document, send them as `pdf` parts of a `multipart/form-data` body (`client.UploadDocuments`); Inkless merges them in order. `inkless merge` does the same locally.
 2. `POST /v1/signing-requests` with signers (`ref`, `name`, `email`, `order`), `routing` (`parallel` or `sequential`), `expires_at`, and your opaque `external_ref` and `metadata`.
@@ -93,6 +95,7 @@ Changes to the API, event or CLI contract, newest first:
 
 | Version | Change | Reason |
 |---|---|---|
+| v0.4.0 | New requests can opt into `app_session` with consent v3 or v4. | Reuse a verified login and PDF review while recording the verification source. |
 | v0.3.0 | Consent v2 accepts signature locations in metadata and records them on request.issued. | Print marks where each signer agreed. |
 | v0.2.0 | Upgrade verifiers before servers. All new packages use `inkless-evidence/2`. The verifier also reads v1. The optional `signer.signed` drawing lives in the evidence. Webhooks and API endpoints are unchanged. | [Printable signatures](adr/0012-printed-signatures.md). |
 | v0.2.0 | Operators: `INKLESS_SIGNING_KEY` replaces `INKLESS_KMS_KEY`; use `awskms:<key id>` for an existing KMS key. `serve` refuses to start while `INKLESS_KMS_KEY` is set. `inkless keys add` and `keys csr` take `-key URL` instead of `-kms KEY_ID`. New providers: OpenBao or Vault Transit (`transit://`) and key files (`file:`). | Production without AWS ([ADR 0011](adr/0011-key-providers.md)). |
@@ -120,3 +123,11 @@ Changes to the API, event or CLI contract, newest first:
 | v0.1.0-rc.1 | Seals use `/SubFilter /ETSI.CAdES.detached`, with no `signing-time` attribute. Production seal keys are ECDSA P-256. | Strict PAdES baseline ([ADR 0007](adr/0007-strict-pades.md), [ADR 0008](adr/0008-one-kms-key.md)). Packages built earlier still verify. |
 
 No endpoint, request or response field, or event type was removed or renamed in these changes. The table lists the behaviour that did change.
+
+## Reuse a verified login and review
+
+Use `app_session` on a new request only if your application authenticates signers and displays the exact issued PDF. Choose consent v3 for summary signing or v4 for assigned fields. The default email_code policy and existing requests retain independent email verification.
+
+After showing all pages, match the displayed file digest with the issued PDF. On the signer's action, set assertion.assurance to app_session for a verified email account or app_review for review alone. Supply the original login time, never a token refresh time. Inkless requires a code for app_review, future or stale logins and limits trusted signing to 30 minutes from login. Missing review requires opening the PDF in Inkless.
+
+Redirect the authenticated browser directly to the single-use URL including its fragment. It requires JavaScript, expires in two minutes and grants access to signing. Never email or log it. Someone with access to that session can sign without a second inbox check. Inkless records the application assertion, actual verification method and explicit consent in the evidence.

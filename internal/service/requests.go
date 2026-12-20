@@ -71,8 +71,11 @@ func (s *Service) CreateRequest(ctx context.Context, app string, in *client.Crea
 	if in.Assurance == "" {
 		in.Assurance = AssuranceCode
 	}
-	if in.Assurance != AssuranceCode {
-		return nil, bad("assurance must be %q", AssuranceCode)
+	if in.Assurance != AssuranceCode && in.Assurance != client.AssuranceAppSession {
+		return nil, bad("unknown assurance")
+	}
+	if (in.Assurance == client.AssuranceAppSession) != (in.ConsentVersion == "v3" || in.ConsentVersion == "v4") {
+		return nil, bad("app_session requires consent v3 or v4")
 	}
 	if in.ConsentVersion == "" {
 		in.ConsentVersion = CurrentConsent

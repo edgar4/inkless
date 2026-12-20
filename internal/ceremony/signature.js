@@ -1,4 +1,22 @@
 (() => {
+  const handoff = document.getElementById('handoff');
+  if (handoff) {
+    const parts = /^#([A-Za-z0-9_-]{43})\.([a-f0-9]{64})$/.exec(location.hash);
+    history.replaceState(null, '', location.pathname);
+    if (!parts) {
+      handoff.querySelector('p').textContent = 'Open the document again from your account.';
+      return;
+    }
+    handoff.elements.token.value = parts[1];
+    handoff.elements.nonce.value = parts[2];
+    handoff.submit();
+    return;
+  }
+  const back = document.querySelector('a.continue');
+  if (back) {
+    location.replace(back.href);
+    return;
+  }
   const pad = document.querySelector('#signature');
   const pen = pad.getContext('2d');
   if (!pen || !window.PointerEvent) return;

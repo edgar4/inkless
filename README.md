@@ -12,7 +12,7 @@ Inkless prints each mark below the signer's name on the signing summary. It seal
 ```mermaid
 flowchart LR
   App[Your application] -->|API, webhooks| Inkless
-  Signer((Signer)) -->|link, email code, consent| Inkless
+  Signer((Signer)) -->|link, verification, consent| Inkless
   Inkless --> DB[(SQLite, PostgreSQL or MySQL)]
   Inkless -->|sign| KMS[Key provider: OpenBao, Vault, AWS KMS or file]
   Inkless -->|timestamp| TSA[TSA]
@@ -26,7 +26,7 @@ When verification passes with correctly configured trust anchors:
 
 - `final.pdf` and the evidence are byte-for-byte what Inkless sealed and signed, and `final.pdf` begins with exactly the bytes the signers were shown.
 - The evidence existed no later than the timestamp, signed by a key that was valid and not compromised at that time.
-- For each signer, the evidence records consent, a passed email-code challenge and a sign event bound to the document.
+- For each signer, the evidence records consent, the verification source (email code or [verified application session](docs/integration.md#reuse-a-verified-login-and-review)) and a sign event bound to the document.
 
 It does **not** prove who was at the keyboard, only that someone with your application's session and access to the signer's inbox acted. The assurance level is an email-verified simple electronic signature. Inkless makes no claim about legal effect. See the [threat model](docs/threat-model.md).
 
