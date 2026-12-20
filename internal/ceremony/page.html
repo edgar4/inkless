@@ -60,12 +60,24 @@
     <form method="post" action="/c/sign">
       <input type="hidden" name="nonce" value="{{.Nonce}}">
       <input type="hidden" name="document_sha256" value="{{.DocumentSHA256}}">
-      <details class="drawing" hidden>
-        <summary>{{.T.draw}}</summary>
+      {{if .Fields}}
+      <h2>{{.T.locations}}</h2>
+      <div class="locations">{{range .Fields}}
+        <a href="/c/document.pdf#page={{.Page}}" target="_blank" rel="noopener">
+          <svg viewBox="0 0 10000 10000" preserveAspectRatio="none" width="72" height="96" aria-hidden="true">
+            <rect x="{{.X}}" y="{{.Y}}" width="{{.Width}}" height="{{.Height}}" fill="currentColor"/>
+          </svg>
+          {{$.T.page}} {{.Page}}
+        </a>
+      {{end}}</div>
+      <noscript>{{.T.enable}}</noscript>
+      {{end}}
+      <details class="drawing" hidden {{if .Fields}}open data-required{{end}}>
+        <summary>{{if .Fields}}{{.T.required}}{{else}}{{.T.draw}}{{end}}</summary>
         <p>{{.T.print}}</p>
-        <canvas id="signature" width="720" height="216" aria-label="{{.T.draw}}"></canvas>
+        <canvas id="signature" width="720" height="216" aria-label="{{if .Fields}}{{.T.required}}{{else}}{{.T.draw}}{{end}}"></canvas>
         <input type="hidden" name="drawing" autocomplete="off">
-        <p role="alert" hidden>{{.T.redraw}}</p>
+        <p role="alert" hidden>{{if .Fields}}{{.T.retry}}{{else}}{{.T.redraw}}{{end}}</p>
         <button type="button" class="secondary">{{.T.clear}}</button>
       </details>
       <script src="/c/signature.js" defer></script>

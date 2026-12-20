@@ -60,6 +60,7 @@ func TestAcceptance(t *testing.T) {
 				{"SubmitRetryIsIdempotent", testSubmitRetryIsIdempotent},
 				{"SequentialTurn", testSequentialTurn},
 				{"PrintedSignature", testPrintedSignature},
+				{"PlacedSignatures", testPlacedSignatures},
 				{"Decline", testDecline},
 				{"ReturnURLMustBeAllowed", testReturnURLMustBeAllowed},
 				{"IdempotencyKeys", testIdempotencyKeys},
@@ -830,6 +831,70 @@ func testPrintedSignature(t *testing.T) {
 		t.Fatalf("missing drawing: %v", err)
 	}
 	pkg, err := c.Artifact(t.Context(), r.ID, "evidence.zip")
+	if err != nil || verify.Package(pkg, env.VerifyOptions()).Result != verify.Passed {
+		t.Fatalf("verification failed: %v", err)
+	}
+}
+
+func testPlacedSignatures(t *testing.T) {
+	c, _ := newApp(t, "")
+	ctx := t.Context()
+	doc, err := c.UploadDocuments(ctx, [][]byte{fixture.SyntheticPDF("First"), fixture.SyntheticPDF("Second")}, client.IdempotencyKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := client.CreateSigningRequest{DocumentID: doc.ID, Routing: "parallel", ExpiresAt: env.Clock.Now().Add(time.Hour), Signers: []client.SignerInput{
+		{Ref: "a", Name: "First", Email: "first@example.test"}, {Ref: "b", Name: "Second", Email: "second@example.test"},
+	}}
+	a := client.SignatureField{Signer: "a", Page: 1, X: 1000, Y: 2000, Width: 2400, Height: 700}
+	b := client.SignatureField{Signer: "b", Page: 2, X: 4000, Y: 7000, Width: 2400, Height: 700}
+	for _, bad := range []client.SignatureField{
+		{Signer: "c", Page: 2, Width: 2400, Height: 700},
+		{Signer: "b", Page: 3, Width: 2400, Height: 700},
+		{Signer: "b", Page: 1, X: 1200, Y: 2200, Width: 2400, Height: 700},
+		{Signer: "b", Page: 1, X: 9000, Width: 2400, Height: 700},
+		a,
+	} {
+		if err = in.SetSignatureFields([]client.SignatureField{a, bad}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = c.CreateSigningRequest(ctx, in, client.IdempotencyKey()); err == nil {
+			t.Fatalf("accepted invalid field %+v", bad)
+		}
+	}
+	second := a
+	second.Page = 2
+	if err = in.SetSignatureFields([]client.SignatureField{a, second, b}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := c.CreateSigningRequest(ctx, in, client.IdempotencyKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err = c.Issue(ctx, r.ID, client.IdempotencyKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, ref := range []string{"a", "b"} {
+		browser := ready(t, c, r, ref)
+		page, requestErr := browser.Get("/c")
+		status(t, page, requestErr, http.StatusOK)
+		if strings.Count(page.Body, "<rect ") != 2-i {
+			t.Fatal("incorrect signer locations")
+		}
+		form := url.Values{"consent": {"yes"}}
+		resp, requestErr := browser.Post("/c/sign", form)
+		status(t, resp, requestErr, http.StatusUnprocessableEntity)
+		form.Set("drawing", fmt.Sprintf("[[[%d,80],[60,12],[72,98]]]", 25+i))
+		resp, requestErr = browser.Post("/c/sign", form)
+		status(t, resp, requestErr, http.StatusSeeOther)
+	}
+	eventually(t, "sealed fields", func() bool { return get(t, c, r.ID).ArtifactsReady })
+	final, err := c.Artifact(ctx, r.ID, "final.pdf")
+	if err != nil || bytes.Count(final, []byte("25 80 m")) != 3 || bytes.Count(final, []byte("26 80 m")) != 2 {
+		t.Fatalf("incorrect signature counts: %v", err)
+	}
+	pkg, err := c.Artifact(ctx, r.ID, "evidence.zip")
 	if err != nil || verify.Package(pkg, env.VerifyOptions()).Result != verify.Passed {
 		t.Fatalf("verification failed: %v", err)
 	}

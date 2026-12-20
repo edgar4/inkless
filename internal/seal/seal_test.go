@@ -45,6 +45,7 @@ func TestSeal(t *testing.T) {
 		Chain:   []*x509.Certificate{pki.Seal.Cert},
 		TSAURL:  srv.URL,
 		At:      now,
+		Fields:  []seal.Field{{Page: 1, X: 1000, Y: 2000, Width: 2400, Height: 700, Drawing: [][][]int{{{30, 50}, {450, 190}}}}},
 		Summary: []string{"Signing summary", "Request req_x (synthetic). Signer One <signer1@example.com> signed. Ação çé (Latin-1) and ✓ (unsupported)."},
 	})
 	if err != nil {
@@ -57,6 +58,10 @@ func TestSeal(t *testing.T) {
 	rdr, err := pdf.NewReader(bytes.NewReader(final), int64(len(final)))
 	if err != nil || rdr.NumPage() != 2 {
 		t.Fatalf("want 2 pages, err=%v", err)
+	}
+	contents := rdr.Page(1).V.Key("Contents")
+	if contents.Len() != 3 || contents.Index(2).Kind() != pdf.Stream || !bytes.Contains(final, []byte("30 50 m 30 50 l 450 190 l S")) {
+		t.Fatal("mark missing from the first page")
 	}
 	assertPAdESBT(t, final)
 	if externalValidators(t) {
@@ -236,4 +241,35 @@ func TestSummaryPaginates(t *testing.T) {
 	}
 	assertPAdESBT(t, final)
 	verifyFinal(t, final, pki)
+}
+
+func TestSignaturePageRotation(t *testing.T) {
+	pki, err := devpki.New(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(devpki.TSAHandler(pki.TSA, time.Now))
+	defer srv.Close()
+	const resources = "/Resources << /Font << /F1 4 0 R >> >>"
+	field := seal.Field{Page: 1, X: 0, Y: 0, Width: 2000, Height: 500, Drawing: [][][]int{{{0, 0}, {720, 216}}}}
+	for degrees, matrix := range map[int]string{
+		0:   "1 0 0 -1 5.000000 610.000000",
+		90:  "0 1 1 0 5.000000 10.000000",
+		180: "-1 0 0 1 405.000000 10.000000",
+		270: "0 -1 -1 0 405.000000 610.000000",
+		45:  "",
+	} {
+		box := "/Rotate " + strconv.Itoa(degrees) + " /CropBox[5 10 405 610]"
+		original := bytes.Replace(fixture.SyntheticPDF(), []byte(resources), []byte(box+strings.Repeat(" ", len(resources)-len(box))), 1)
+		if matrix == "" {
+			if seal.Check(t.Context(), original, field) == nil {
+				t.Fatal("accepted invalid rotation")
+			}
+			continue
+		}
+		final, sealErr := seal.Seal(t.Context(), original, seal.Options{Signer: pki.Seal.Key, Chain: []*x509.Certificate{pki.Seal.Cert}, TSAURL: srv.URL, At: time.Now(), Fields: []seal.Field{field}})
+		if sealErr != nil || !bytes.Contains(final, []byte(matrix+" cm")) {
+			t.Fatalf("incorrect transform at %d degrees: %v", degrees, sealErr)
+		}
+	}
 }

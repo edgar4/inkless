@@ -77,12 +77,23 @@ inkless api revoke -reason "sent by mistake" REQUEST_ID
 
 Verify packages offline with `inkless verify` or the `verify` package and your pinned key-list root ([verification.md](verification.md)). `POST /v1/verify` runs the same checks on the service with its own published trust data, but transmits the files. When the service is already running as many verifications as it allows, it answers `429 verify_busy`; retry later.
 
+## Placing signatures
+
+Upgrade the server and Go module to v0.3.0 or later. Call `in.SetSignatureFields(fields)` before creating the request. This selects consent `v2` and stores `metadata.signature_fields`. Older servers reject v2. Each signer draws once and consents to printing that mark at every assigned location and on the summary. Drawing requires JavaScript. Requests using the default v1 consent still support signing without a drawing.
+
+```json
+{"consent_version":"v2","metadata":{"signature_fields":[{"signer":"buyer","page":2,"x":1000,"y":7500,"width":2500,"height":600}]}}
+```
+
+Use the signer ref and a one-based page number. Coordinates start at the top left of the visible page after rotation. Divide horizontal values by 10,000 for the fraction of page width, and vertical values by 10,000 for the fraction of page height. Keep all rectangles on the page, at least 500 wide and 100 high. Use 1–50 non-overlapping fields and include every signer. The 8 KiB metadata limit still applies. The layout is frozen at creation and recorded in the issued event.
+
 ## Contract changes
 
 Changes to the API, event or CLI contract, newest first:
 
 | Version | Change | Reason |
 |---|---|---|
+| v0.3.0 | Consent v2 accepts signature locations in metadata and records them on request.issued. | Print marks where each signer agreed. |
 | v0.2.0 | Upgrade verifiers before servers. All new packages use `inkless-evidence/2`. The verifier also reads v1. The optional `signer.signed` drawing lives in the evidence. Webhooks and API endpoints are unchanged. | [Printable signatures](adr/0012-printed-signatures.md). |
 | v0.2.0 | Operators: `INKLESS_SIGNING_KEY` replaces `INKLESS_KMS_KEY`; use `awskms:<key id>` for an existing KMS key. `serve` refuses to start while `INKLESS_KMS_KEY` is set. `inkless keys add` and `keys csr` take `-key URL` instead of `-kms KEY_ID`. New providers: OpenBao or Vault Transit (`transit://`) and key files (`file:`). | Production without AWS ([ADR 0011](adr/0011-key-providers.md)). |
 | v0.2.0 | New `inkless api get`, `list`, `artifact`, `deliveries` and `revoke`. | Inspect requests, fetch artifacts and revoke without writing code. |

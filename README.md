@@ -5,7 +5,7 @@
 
 Inkless is a self-hosted document-signing service and an offline verification library, written in Go.
 
-Your application uploads a PDF and names the signers. Each signer verifies their email, opens the full document and chooses whether to sign. On the review page, **Draw your signature** lets them add a handwritten mark with a mouse, pen or finger. **Clear signature** lets them start over. Drawing is optional.
+Your application uploads a PDF and names the signers. Each signer verifies their email, opens the full document and chooses whether to sign. On the review page, **Draw your signature** lets them add a handwritten mark with a mouse, pen or finger. **Clear signature** lets them start over. Drawing is optional unless the sender [places signature fields](docs/integration.md#placing-signatures) on the document.
 
 Inkless prints each mark below the signer's name on the signing summary. It seals the final PDF (PAdES with an RFC 3161 timestamp) and produces an evidence package. Anyone holding the published trust data can verify the package without contacting Inkless. Use it when signatures must stay in your own infrastructure and be checkable for years without depending on a vendor.
 

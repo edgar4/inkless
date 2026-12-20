@@ -4,6 +4,7 @@ package pdf
 
 import (
 	"bytes"
+	"context"
 	"errors"
 
 	dpdf "github.com/digitorus/pdf"
@@ -87,7 +88,7 @@ func Inspect(b []byte, l Limits) (pages int, err error) {
 	if pages > l.MaxPages {
 		return 0, ErrTooManyPages
 	}
-	if err := seal.Check(b); err != nil {
+	if err := seal.Check(context.Background(), b); err != nil {
 		return 0, ErrUnsealable
 	}
 	return pages, nil

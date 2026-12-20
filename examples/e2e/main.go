@@ -134,10 +134,17 @@ func run(ctx context.Context, driver, out string, logf func(string, ...any)) err
 		{Ref: "landlord", Name: "Alex Example", Email: "alex+" + run + "@example.test", Order: 1},
 		{Ref: "tenant", Name: "Sam Sample", Email: "sam+" + run + "@example.test", Order: 2},
 	}
-	req, err := c.CreateSigningRequest(ctx, client.CreateSigningRequest{
+	draft := client.CreateSigningRequest{
 		DocumentID: doc.ID, Signers: signers, Routing: "sequential",
 		ExpiresAt: time.Now().Add(7 * 24 * time.Hour), ExternalRef: "lease-synthetic-1",
-	}, client.IdempotencyKey())
+	}
+	if fieldsErr := draft.SetSignatureFields([]client.SignatureField{
+		{Signer: "landlord", Page: 1, X: 1200, Y: 3000, Width: 2800, Height: 650},
+		{Signer: "tenant", Page: 1, X: 5700, Y: 3000, Width: 2800, Height: 650},
+	}); fieldsErr != nil {
+		return fieldsErr
+	}
+	req, err := c.CreateSigningRequest(ctx, draft, client.IdempotencyKey())
 	if err != nil {
 		return err
 	}

@@ -173,6 +173,7 @@ func latestChallenge(ctx context.Context, x storage.Tx, sessionID string) (*stor
 
 // Ceremony is what the signing pages render.
 type Ceremony struct {
+	Fields      []client.SignatureField
 	Nonce       string
 	AppName     string
 	BrandColor  string
@@ -223,6 +224,15 @@ func (s *Service) Ceremony(ctx context.Context, secret string) (*Ceremony, error
 			Nonce: ss.Nonce, AppName: a.Name, BrandColor: a.BrandColor, Locale: r.Locale, RequestID: r.ID, Outcome: ss.Outcome,
 			CodeSendsLeft: CodeSends - ss.CodeSends, DocumentSHA256: d.SHA256, Pages: d.Pages,
 			ConsentVersion: r.ConsentVersion, ConsentText: ConsentText(r.ConsentVersion, r.Locale),
+		}
+		fields, err := signatureFields(r.ConsentVersion, r.Metadata)
+		if err != nil {
+			return err
+		}
+		for _, f := range fields {
+			if f.Signer == ss.SignerRef {
+				c.Fields = append(c.Fields, f)
+			}
 		}
 		var sg storage.Signer
 		for _, x := range r.Signers {
@@ -619,6 +629,9 @@ func (s *Service) Submit(ctx context.Context, secret string, sub *Submission) er
 		} else {
 			if !sub.Consent {
 				return errf(422, "consent_required", "consent is required to sign")
+			}
+			if t.r.ConsentVersion == client.FieldConsent && sub.Drawing == "" {
+				return errf(422, "invalid_request", "draw your signature for the assigned fields")
 			}
 			if sub.Drawing != "" {
 				if json.Unmarshal([]byte(sub.Drawing), &data.Drawing) != nil || !validDrawing(data.Drawing) {

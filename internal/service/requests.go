@@ -129,17 +129,7 @@ func (s *Service) CreateRequest(ctx context.Context, app string, in *client.Crea
 	for _, sg := range in.Signers {
 		r.Signers = append(r.Signers, storage.Signer{Ref: sg.Ref, Name: sg.Name, Email: sg.Email, Order: sg.Order, State: client.SignerWaiting})
 	}
-	err := s.tx(ctx, func(x storage.Tx) error {
-		d, err := x.Document(ctx, in.DocumentID)
-		if errors.Is(err, storage.ErrNotFound) || (err == nil && d.ApplicationID != app) {
-			return errf(422, "invalid_request", "document_id not found")
-		}
-		if err != nil {
-			return err
-		}
-		return x.InsertRequest(ctx, r)
-	})
-	if err != nil {
+	if err := s.insertRequest(ctx, r, refs); err != nil {
 		return nil, err
 	}
 	return s.GetRequest(ctx, app, r.ID)
@@ -159,7 +149,15 @@ func (s *Service) Issue(ctx context.Context, app, id string) (*client.SigningReq
 		if err != nil {
 			return err
 		}
-		if err := t.event(client.EventRequestIssued, "", map[string]string{"document_sha256": d.SHA256, "consent_version": t.r.ConsentVersion}); err != nil {
+		issued := map[string]any{"document_sha256": d.SHA256, "consent_version": t.r.ConsentVersion}
+		fields, err := signatureFields(t.r.ConsentVersion, t.r.Metadata)
+		if err != nil {
+			return err
+		}
+		if len(fields) > 0 {
+			issued["signature_fields"] = fields
+		}
+		if err := t.event(client.EventRequestIssued, "", issued); err != nil {
 			return err
 		}
 		return t.readyNext()

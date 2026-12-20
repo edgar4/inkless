@@ -60,7 +60,7 @@
     if (pointer === event.pointerId) pointer = null;
   });
   input.form.addEventListener('submit', event => {
-    if (!warning.hidden || (count && !strokes.some(s => s.length > 1))) {
+    if (!warning.hidden || ((count || panel.hasAttribute("data-required")) && !strokes.some(s => s.length > 1))) {
       event.preventDefault();
       panel.open = true;
       warning.hidden = false;
