@@ -128,15 +128,8 @@ func summaryContents(lines []string, drawings map[int][][][]int) [][]byte {
 		if row+6 > maxSummaryLines {
 			flush()
 		}
-		fmt.Fprintf(&b, "q 0.25 0 0 -0.25 56 %d cm 0.08 0.17 0.31 RG 3 w 1 J 1 j\n", 780-row*13)
-		for _, stroke := range drawing {
-			fmt.Fprintf(&b, "%d %d m ", stroke[0][0], stroke[0][1])
-			for _, p := range stroke {
-				fmt.Fprintf(&b, "%d %d l ", p[0], p[1])
-			}
-			b.WriteString("S\n")
-		}
-		b.WriteString("Q\n")
+		fmt.Fprintf(&b, "q 0.25 0 0 -0.25 56 %d cm ", 780-row*13)
+		drawMark(&b, drawing)
 		row += 6
 	}
 	if row > 0 {
@@ -248,4 +241,16 @@ func escapeName(n string) string {
 		}
 	}
 	return b.String()
+}
+
+func drawMark(b *bytes.Buffer, drawing [][][]int) {
+	b.WriteString("0.08 0.17 0.31 RG 3 w 1 J 1 j\n")
+	for _, stroke := range drawing {
+		fmt.Fprintf(b, "%d %d m ", stroke[0][0], stroke[0][1])
+		for _, p := range stroke {
+			fmt.Fprintf(b, "%d %d l ", p[0], p[1])
+		}
+		b.WriteString("S\n")
+	}
+	b.WriteString("Q\n")
 }

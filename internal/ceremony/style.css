@@ -19,3 +19,6 @@
   .drawing canvas { display: block; width: min(100%, 480px); height: auto; outline: 1px solid #aeb8c2; border-radius: 6px; touch-action: none; cursor: crosshair; }
   .drawing button { margin-top: 12px; padding: 6px 12px; }
   .drawing [role=alert] { color: #b3261e; }
+
+.locations { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 20px; }
+.locations svg { display: block; border: 1px solid #aeb8c2; margin-bottom: 4px; }

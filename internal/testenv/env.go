@@ -414,7 +414,11 @@ var continueRE = regexp.MustCompile(`class="continue" href="([^"]+)"`)
 // links back to the application; on success the returned Location is that
 // link, as if the signer had followed it.
 func (b *Browser) Sign() (*Response, error) {
-	return b.finish(b.Post("/c/sign", url.Values{"consent": {"yes"}}))
+	form := url.Values{"consent": {"yes"}}
+	if strings.Contains(b.page, "data-required") {
+		form.Set("drawing", "[[[20,120],[110,20],[80,176],[150,70],[194,120],[276,65],[319,136],[420,100],[618,130]]]")
+	}
+	return b.finish(b.Post("/c/sign", form))
 }
 
 // Decline declines on the current review page with the given reason. Like

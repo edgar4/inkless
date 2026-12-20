@@ -38,6 +38,7 @@ type Options struct {
 	// Summary, if set, is added as a final page; the first line is its title.
 	Summary  []string
 	Drawings map[int][][][]int
+	Fields   []Field
 }
 
 // Seal returns original followed by an incremental update carrying the
@@ -53,7 +54,7 @@ func Seal(ctx context.Context, original []byte, o Options) ([]byte, error) { //n
 
 // Check reports whether original can be sealed with a summary page, using a
 // throwaway key and no timestamp. Run it when a document is uploaded.
-func Check(original []byte) (err error) {
+func Check(ctx context.Context, original []byte, fields ...Field) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = errors.New("seal: unsupported PDF structure")
@@ -63,7 +64,7 @@ func Check(original []byte) (err error) {
 	if err != nil {
 		return err
 	}
-	_, err = apply(context.Background(), original, &Options{Signer: k, Chain: []*x509.Certificate{c}, At: time.Now(), Summary: []string{"check"}})
+	_, err = apply(ctx, original, &Options{Signer: k, Chain: []*x509.Certificate{c}, At: time.Now(), Summary: []string{"check"}, Fields: fields})
 	return err
 }
 
@@ -92,6 +93,9 @@ func apply(ctx context.Context, original []byte, o *Options) ([]byte, error) {
 	data.PreSignCallback = func(c *sign.SignContext) error {
 		if o.TSAURL != "" {
 			c.SignatureMaxLength += tsaHexBudget
+		}
+		if fieldErr := placeFields(c, o.Fields); fieldErr != nil {
+			return fieldErr
 		}
 		if len(o.Summary) == 0 {
 			return nil

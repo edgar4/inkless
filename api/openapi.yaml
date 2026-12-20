@@ -565,6 +565,16 @@ components:
         name: { type: string, minLength: 1, maxLength: 200 }
         email: { type: string, format: email, description: Plain address, no display name. }
         order: { type: integer, minimum: 1, description: "Defaults to the position in the list (1-based). Sequential routing: distinct values, lowest signs first." }
+    SignatureField:
+      type: object
+      required: [signer, page, x, y, width, height]
+      properties:
+        signer: { type: string, description: Signer ref on this request }
+        page: { type: integer, minimum: 1 }
+        x: { type: integer, minimum: 0, maximum: 9500 }
+        y: { type: integer, minimum: 0, maximum: 9900 }
+        width: { type: integer, minimum: 500, maximum: 10000 }
+        height: { type: integer, minimum: 100, maximum: 10000 }
     CreateSigningRequest:
       type: object
       required: [document_id, signers, routing, expires_at]
@@ -577,11 +587,19 @@ components:
           items: { $ref: "#/components/schemas/SignerInput" }
         routing: { type: string, enum: [parallel, sequential] }
         assurance: { type: string, enum: [email_code], default: email_code }
-        consent_version: { type: string, enum: [v1], default: v1 }
+        consent_version: { type: string, enum: [v1, v2], default: v1 }
         locale: { type: string, enum: [en, pt-PT], default: en, description: Language of the signing pages and consent text. }
         expires_at: { type: string, format: date-time, description: In the future and within one year }
         external_ref: { type: string, maxLength: 256, description: The application's reference; returned as given. }
-        metadata: { type: object, description: "Opaque to Inkless, returned as given; at most 8 KiB. Defaults to {}." }
+        metadata:
+          type: object
+          description: Up to 8 KiB. Opaque in v1. With v2 consent supply non-overlapping signature_fields covering every signer. Coordinates are ten-thousandths of the visible rotated page from its top left.
+          properties:
+            signature_fields:
+              type: array
+              minItems: 1
+              maxItems: 50
+              items: { $ref: "#/components/schemas/SignatureField" }
       examples:
         - document_id: doc_example
           signers:
@@ -611,7 +629,7 @@ components:
         metadata: { type: object }
         routing: { type: string, enum: [parallel, sequential] }
         assurance: { type: string, enum: [email_code] }
-        consent_version: { type: string, enum: [v1] }
+        consent_version: { type: string, enum: [v1, v2] }
         locale: { type: string, enum: [en, pt-PT] }
         expires_at: { type: string, format: date-time }
         document: { $ref: "#/components/schemas/Document" }
