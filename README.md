@@ -5,6 +5,8 @@
 
 Inkless lets people sign PDFs from your app. You run it on your own server and keep the signed documents. If you ever take the server offline, you can still check whether a document has changed since it was signed.
 
+[Documentation](https://edgar4.github.io/inkless/) · [Signing flow diagram](docs/architecture.md#how-the-parts-fit-together)
+
 ## How signing works
 
 Imagine a landlord and a tenant signing a lease.
