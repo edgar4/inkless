@@ -14,7 +14,7 @@ For operators. This page goes from nothing to a running production server and sa
 | SMTP relay and DNS records | [A mail provider](#5-smtp-and-dns) | Usually per message |
 | PostgreSQL or MySQL (optional) | [Self-hosted or managed](#6-database-and-document-storage) | SQLite is enough for one instance |
 
-Install the `inkless` binary on your admin machine and the offline machine ([README](../README.md#install)). The admin machine needs access to the signing key for `keys csr`. The root key stays on the offline machine.
+Install the `inkless` binary on your admin machine and the offline machine ([download a release](https://github.com/edgar4/inkless/releases)). The admin machine needs access to the signing key for `keys csr`. The root key stays on the offline machine.
 
 No commercial service is required: OpenBao, a private CA, a public TSA such as DFN, your own SMTP server, and SQLite or PostgreSQL cover every item.
 

@@ -24,3 +24,14 @@ make dss      # validate seals with EU DSS in Docker (slow on first run; also ru
 Changes to `storage/`, `internal/service/` or `internal/signer/` must pass `make test-db`, and changes to `internal/seal/` must pass `make dss`. Lint findings are fixed, not suppressed. A remaining `//nolint` names its linter and gives a reason. New packages or imports between packages need an entry in `internal/arch` ([docs/architecture.md](docs/architecture.md#dependency-rules)).
 
 By contributing you agree that your contribution is licensed under the Apache License 2.0.
+
+## Documentation
+
+Edit the Markdown in `docs/`. Add new pages to the navigation in `mkdocs.yml`. To preview the site, run these commands from the repository root in a Python virtual environment.
+
+```bash
+pip install mkdocs-material==9.8.3 mkdocs==1.6.1
+mkdocs serve
+```
+
+Open the local address printed by MkDocs. Run `mkdocs build --strict` to check links before opening a pull request.

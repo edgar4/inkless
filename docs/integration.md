@@ -2,7 +2,7 @@
 
 For developers connecting an application to Inkless. This page covers setup, the signing flow, idempotency, webhooks, reconciliation, the Go client, and changes to the contract.
 
-The contract is [api/openapi.yaml](../api/openapi.yaml). The Go client is [`github.com/edgar4/inkless/client`](https://pkg.go.dev/github.com/edgar4/inkless/client). [examples/e2e](../examples/e2e/main.go) runs a complete synthetic flow with two signers.
+The contract is [api/openapi.yaml](https://github.com/edgar4/inkless/blob/main/api/openapi.yaml). The Go client is [`github.com/edgar4/inkless/client`](https://pkg.go.dev/github.com/edgar4/inkless/client). [examples/e2e](https://github.com/edgar4/inkless/blob/main/examples/e2e/main.go) runs a complete synthetic flow with two signers.
 
 ## Setup
 
@@ -24,6 +24,24 @@ For the optional application session flow, see [Reuse a verified login and revie
 5. Inkless emails the signer a code, shows the stored PDF, collects consent and the signature or decline, then shows a finished page whose Continue link goes to `return_url?request_id=...&outcome=signed|declined`. Treat that as a hint only; state comes from events or `GET`. Signing is refused until the signer has opened the full document from the signing page; the embedded preview does not count. After 10 failed codes across all sessions, the signer is locked for that request (`423 signer_locked`). The session, code and failure counters reset 24 hours after the signer's last counted activity; revoke and reissue to unlock sooner.
    The signer can expand **Draw your signature** before consenting. Leave it empty to sign without a mark. Inkless collects strokes only on submission and prints them on the signing summary. Your application needs no new fields or API calls. Anyone with the completed PDF can see the marks. Restrict access to both downloads.
 6. After `request.completed`, download `final.pdf` and `evidence.zip` from `GET /v1/signing-requests/{id}/artifacts/{name}`.
+
+## Placing signatures
+
+Upgrade the server and Go module to v0.3.0 or later. Call `in.SetSignatureFields(fields)` before creating the request. This selects consent `v2` and stores `metadata.signature_fields`. Older servers reject v2. Each signer draws once and consents to printing that mark at every assigned location and on the summary. Drawing requires JavaScript. Requests using the default v1 consent still support signing without a drawing.
+
+```json
+{"consent_version":"v2","metadata":{"signature_fields":[{"signer":"buyer","page":2,"x":1000,"y":7500,"width":2500,"height":600}]}}
+```
+
+Use the signer ref and a one-based page number. Coordinates start at the top left of the visible page after rotation. Divide horizontal values by 10,000 for the fraction of page width, and vertical values by 10,000 for the fraction of page height. Keep all rectangles on the page, at least 500 wide and 100 high. Use 1–50 non-overlapping fields and include every signer. The 8 KiB metadata limit still applies. The layout is frozen at creation and recorded in the issued event.
+
+## Reuse a verified login and review
+
+Use `app_session` on a new request only if your application authenticates signers and displays the exact issued PDF. Choose consent v3 for summary signing or v4 for assigned fields. The default email_code policy and existing requests retain independent email verification.
+
+After showing all pages, match the displayed file digest with the issued PDF. On the signer's action, set assertion.assurance to app_session for a verified email account or app_review for review alone. Supply the original login time, never a token refresh time. Inkless requires a code for app_review, future or stale logins and limits trusted signing to 30 minutes from login. Missing review requires opening the PDF in Inkless.
+
+Redirect the authenticated browser directly to the single-use URL including its fragment. It requires JavaScript, expires in two minutes and grants access to signing. Never email or log it. Someone with access to that session can sign without a second inbox check. Inkless records the application assertion, actual verification method and explicit consent in the evidence.
 
 ## Idempotency
 
@@ -61,7 +79,7 @@ r, err := c.CreateSigningRequest(ctx, client.CreateSigningRequest{
 r, err = c.Issue(ctx, r.ID, client.IdempotencyKey())
 ```
 
-Store the idempotency key with the operation if you may retry it after a crash. API errors are `*client.Error` with `Status`, `Code` and `Message`; methods return `nil` with any error. [examples/client](../examples/client/main.go) is a complete integration that uses only the `client` package, including the webhook handler.
+Store the idempotency key with the operation if you may retry it after a crash. API errors are `*client.Error` with `Status`, `Code` and `Message`; methods return `nil` with any error. [examples/client](https://github.com/edgar4/inkless/blob/main/examples/client/main.go) is a complete integration that uses only the `client` package, including the webhook handler.
 
 ## CLI
 
@@ -78,16 +96,6 @@ inkless api revoke -reason "sent by mistake" REQUEST_ID
 ## Verification
 
 Verify packages offline with `inkless verify` or the `verify` package and your pinned key-list root ([verification.md](verification.md)). `POST /v1/verify` runs the same checks on the service with its own published trust data, but transmits the files. When the service is already running as many verifications as it allows, it answers `429 verify_busy`; retry later.
-
-## Placing signatures
-
-Upgrade the server and Go module to v0.3.0 or later. Call `in.SetSignatureFields(fields)` before creating the request. This selects consent `v2` and stores `metadata.signature_fields`. Older servers reject v2. Each signer draws once and consents to printing that mark at every assigned location and on the summary. Drawing requires JavaScript. Requests using the default v1 consent still support signing without a drawing.
-
-```json
-{"consent_version":"v2","metadata":{"signature_fields":[{"signer":"buyer","page":2,"x":1000,"y":7500,"width":2500,"height":600}]}}
-```
-
-Use the signer ref and a one-based page number. Coordinates start at the top left of the visible page after rotation. Divide horizontal values by 10,000 for the fraction of page width, and vertical values by 10,000 for the fraction of page height. Keep all rectangles on the page, at least 500 wide and 100 high. Use 1–50 non-overlapping fields and include every signer. The 8 KiB metadata limit still applies. The layout is frozen at creation and recorded in the issued event.
 
 ## Contract changes
 
@@ -123,11 +131,3 @@ Changes to the API, event or CLI contract, newest first:
 | v0.1.0-rc.1 | Seals use `/SubFilter /ETSI.CAdES.detached`, with no `signing-time` attribute. Production seal keys are ECDSA P-256. | Strict PAdES baseline ([ADR 0007](adr/0007-strict-pades.md), [ADR 0008](adr/0008-one-kms-key.md)). Packages built earlier still verify. |
 
 No endpoint, request or response field, or event type was removed or renamed in these changes. The table lists the behaviour that did change.
-
-## Reuse a verified login and review
-
-Use `app_session` on a new request only if your application authenticates signers and displays the exact issued PDF. Choose consent v3 for summary signing or v4 for assigned fields. The default email_code policy and existing requests retain independent email verification.
-
-After showing all pages, match the displayed file digest with the issued PDF. On the signer's action, set assertion.assurance to app_session for a verified email account or app_review for review alone. Supply the original login time, never a token refresh time. Inkless requires a code for app_review, future or stale logins and limits trusted signing to 30 minutes from login. Missing review requires opening the PDF in Inkless.
-
-Redirect the authenticated browser directly to the single-use URL including its fragment. It requires JavaScript, expires in two minutes and grants access to signing. Never email or log it. Someone with access to that session can sign without a second inbox check. Inkless records the application assertion, actual verification method and explicit consent in the evidence.

@@ -1,0 +1,60 @@
+site_name: Inkless
+site_url: https://edgar4.github.io/inkless/
+repo_url: https://github.com/edgar4/inkless
+repo_name: edgar4/inkless
+site_dir: tmp/site
+theme:
+  name: material
+  logo: assets/ink.svg
+  favicon: assets/ink.svg
+  font: false
+  palette:
+    primary: white
+  features:
+    - navigation.sections
+    - navigation.footer
+    - content.code.copy
+    - search.highlight
+extra_css:
+  - assets/ink.css
+markdown_extensions:
+  - toc:
+      permalink: true
+      toc_depth: 2
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+validation:
+  links:
+    anchors: warn
+nav:
+  - Get started: index.md
+  - Build with Inkless:
+      - Connect your app: integration.md
+      - API reference: https://github.com/edgar4/inkless/blob/main/api/openapi.yaml
+      - Go client: https://pkg.go.dev/github.com/edgar4/inkless/client
+  - Run your server:
+      - Set up for production: production.md
+      - Configure and maintain: operations.md
+      - Manage signing keys: key-management.md
+  - Check a document:
+      - Verify files offline: verification.md
+      - Inside the evidence package: evidence-format.md
+      - What you can trust: threat-model.md
+  - Understand the code:
+      - Architecture and signing flow: architecture.md
+      - Design decisions:
+          - PDF signing: adr/0001-pdf-signing-and-validation.md
+          - PDF standards: adr/0002-pades-level.md
+          - Key types: adr/0003-key-types.md
+          - Signed key lists: adr/0004-jose-jcs-and-key-list.md
+          - Timestamps: adr/0005-timestamps.md
+          - Signing in the browser: adr/0006-ceremony.md
+          - PDF seals: adr/0007-strict-pades.md
+          - One signing key: adr/0008-one-kms-key.md
+          - Storage: adr/0009-storage-drivers.md
+          - Configuration: adr/0010-configuration.md
+          - Key providers: adr/0011-key-providers.md
+          - Handwritten signatures: adr/0012-printed-signatures.md

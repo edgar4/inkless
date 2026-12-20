@@ -1,6 +1,21 @@
 # Architecture
 
-For contributors and reviewers. This page covers how the code is organised, the dependency rules between packages, and how a signing request moves through the service. For using Inkless, start with the [README](../README.md).
+## How the parts fit together
+
+Your app starts a signing request. Inkless guides each signer through the document, saves their decisions and tells your app when the files are ready.
+
+```mermaid
+flowchart TD
+  App[Your application] -->|API, webhooks| Inkless
+  Signer((Signer)) -->|link, verification, consent| Inkless
+  Inkless --> DB[(Database)]
+  Inkless -->|sign| KMS[Key provider]
+  Inkless -->|timestamp| TSA[TSA]
+  Inkless --> Out[final.pdf + evidence.zip]
+  Out -.->|offline| Verify[inkless verify]
+```
+
+Inkless stores signing records in SQLite, PostgreSQL or MySQL. It signs the files using OpenBao, Vault, AWS KMS or a local key file. A timestamp authority (TSA) confirms when the evidence existed. You can [check the finished files offline](verification.md) without contacting either service.
 
 ## Packages
 
@@ -71,5 +86,5 @@ SQLite allows one writer at a time, so a SQLite deployment is one instance.
 
 ## Further reading
 
-- [ADRs](adr/) record the decisions behind the format, keys, PAdES profile, storage and configuration.
+- [Architecture decisions](https://github.com/edgar4/inkless/tree/main/docs/adr) record the decisions behind the format, keys, PAdES profile, storage and configuration.
 - [threat-model.md](threat-model.md) records what the design defends against.
