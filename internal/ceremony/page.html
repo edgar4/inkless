@@ -11,7 +11,15 @@
 <header>{{if .AppName}}<small>{{.T.from}}</small><strong>{{.AppName}}</strong>{{else}}<strong>{{.T.title}}</strong>{{end}}</header>
 <main>
 {{if .Message}}<div class="msg" role="alert">{{.Message}}</div>{{end}}
-{{if .LinkNonce}}
+{{if .Handoff}}
+  <form method="post" action="/handoff" id="handoff">
+    <input type="hidden" name="token">
+    <input type="hidden" name="nonce">
+    <p role="status">{{.T.title}}…</p>
+    <noscript>{{.T.enable}}</noscript>
+  </form>
+  <script src="/c/signature.js" defer></script>
+{{else if .LinkNonce}}
   <div class="card">
     <p>{{.T.start_intro}}</p>
     <form method="post" action="/s/{{.Token}}">
@@ -23,7 +31,8 @@
   {{if .Outcome}}
   <div class="card">
     <p>{{if eq .Outcome "signed"}}{{.T.done_signed}}{{else}}{{.T.done_declined}}{{end}}</p>
-    {{if .ReturnURL}}<p><a class="continue" href="{{.ReturnURL}}">{{.T.continue}}</a></p>{{end}}
+    {{if .ReturnURL}}<p><a class="continue" href="{{.ReturnURL}}">{{.T.continue}}</a></p>
+    {{if or (eq .ConsentVersion "v3") (eq .ConsentVersion "v4")}}<script src="/c/signature.js" defer></script>{{end}}{{end}}
   </div>
   {{else if not .Open}}
   <div class="card"><p>{{index .T (printf "closed_%s" .Closed)}}</p></div>
@@ -51,9 +60,14 @@
   </div>
   {{else}}
   <div class="card">
+    {{if .AppReview}}
+    <strong>{{.SignerName}}</strong>
+    <a href="/c/document.pdf" target="_blank" rel="noopener">{{.T.review}}</a>
+    {{else}}
     <h1>{{.T.review}}</h1>
     <iframe src="/c/document.pdf" title="{{.T.review}}"></iframe>
     <p><a href="/c/document.pdf" target="_blank" rel="noopener">{{.T.open_tab}}</a> ({{.Pages}} {{.T.pages}})</p>
+    {{end}}
     <p class="digest">{{.T.digest}}: {{.DocumentSHA256}}</p>
   </div>
   <div class="card">

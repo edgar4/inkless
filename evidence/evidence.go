@@ -146,7 +146,7 @@ type ConsentRecord struct {
 
 // Challenge records the signer authentication challenge.
 type Challenge struct {
-	// Method is ChallengeEmail.
+	// Method is ChallengeEmail or "app_session".
 	Method string `json:"method"`
 	// Result is ChallengePassed when the signer passed.
 	Result string `json:"result"`

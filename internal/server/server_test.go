@@ -61,6 +61,8 @@ func TestAcceptance(t *testing.T) {
 				{"SequentialTurn", testSequentialTurn},
 				{"PrintedSignature", testPrintedSignature},
 				{"PlacedSignatures", testPlacedSignatures},
+				{"AppSession", testAppSession},
+				{"EmailPolicy", testEmailPolicy},
 				{"Decline", testDecline},
 				{"ReturnURLMustBeAllowed", testReturnURLMustBeAllowed},
 				{"IdempotencyKeys", testIdempotencyKeys},
@@ -897,5 +899,103 @@ func testPlacedSignatures(t *testing.T) {
 	pkg, err := c.Artifact(ctx, r.ID, "evidence.zip")
 	if err != nil || verify.Package(pkg, env.VerifyOptions()).Result != verify.Passed {
 		t.Fatalf("verification failed: %v", err)
+	}
+}
+
+func testEmailPolicy(t *testing.T) {
+	c, _ := newApp(t, "")
+	r := issued(t, c, "parallel", 1)
+	session, err := c.CreateSession(t.Context(), r.ID, "s1", client.CreateSession{ReturnURL: origin + "/done", Assertion: client.Assertion{
+		Subject: "demo", Email: email(r, "s1"), Method: "verified_login", AuthenticatedAt: env.Clock.Now(), Assurance: client.AssuranceAppSession,
+	}}, client.IdempotencyKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testenv.NewBrowser(env.URL)
+	res, err := b.Open(session.URL)
+	status(t, res, err, http.StatusSeeOther)
+	res, err = b.Get("/c/document.pdf")
+	status(t, res, err, http.StatusConflict)
+	res, err = b.Get("/c")
+	status(t, res, err, http.StatusOK)
+	if !strings.Contains(res.Body, "/c/code") {
+		t.Fatal("request must still require an email code")
+	}
+}
+
+func testAppSession(t *testing.T) {
+	ctx := t.Context()
+	c, _ := newApp(t, "")
+	doc, err := c.UploadDocument(ctx, fixture.SyntheticPDF(t.Name()), client.IdempotencyKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := client.CreateSigningRequest{
+		DocumentID: doc.ID, Assurance: client.AssuranceAppSession,
+		Routing: "parallel", ExpiresAt: env.Clock.Now().Add(time.Hour), Signers: []client.SignerInput{
+			{Ref: "a", Name: "Demo", Email: "demo-session@example.test"},
+		},
+	}
+	if _, err = c.CreateSigningRequest(ctx, in, client.IdempotencyKey()); err == nil {
+		t.Fatal("accepted old consent")
+	}
+	if err = in.SetSignatureFields([]client.SignatureField{{Signer: "a", Page: 1, Width: 2400, Height: 700}}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := c.CreateSigningRequest(ctx, in, client.IdempotencyKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err = c.Issue(ctx, r.ID, client.IdempotencyKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func(age time.Duration) *testenv.Browser {
+		session, e := c.CreateSession(ctx, r.ID, "a", client.CreateSession{ReturnURL: origin + "/done", Assertion: client.Assertion{
+			Subject: "demo", Email: email(r, "a"), Method: "verified_login", AuthenticatedAt: env.Clock.Now().Add(-age), Assurance: client.AssuranceAppSession,
+		}}, client.IdempotencyKey())
+		if e != nil {
+			t.Fatal(e)
+		}
+		_, fragment, _ := strings.Cut(session.URL, "#")
+		token, nonce, _ := strings.Cut(fragment, ".")
+		b := testenv.NewBrowser(env.URL)
+		res, e := b.Get(session.URL)
+		status(t, res, e, http.StatusOK)
+		form := url.Values{"token": {token}, "nonce": {nonce}}
+		res, e = b.Post("/handoff", form)
+		status(t, res, e, http.StatusSeeOther)
+		res, e = b.Get("/c")
+		status(t, res, e, http.StatusOK)
+		return b
+	}
+	b := open(31 * time.Minute)
+	if !strings.Contains(b.Page(), "/c/verify") {
+		t.Fatal("stale login should require a code")
+	}
+	res, e := b.Get("/c/document.pdf")
+	status(t, res, e, http.StatusConflict)
+	b = open(29 * time.Minute)
+	env.Clock.Advance(2 * time.Minute)
+	res, e = b.Post("/c/sign", url.Values{"consent": {"yes"}, "drawing": {"[[[10,90],[20,12],[32,86]]]"}})
+	status(t, res, e, http.StatusGone)
+	b = open(time.Minute)
+	if !strings.Contains(b.Page(), "/c/sign") || strings.Contains(b.Page(), "<iframe") {
+		t.Fatal("expected signature without repeated review")
+	}
+	res, e = b.Post("/c/sign", url.Values{"drawing": {"[[[10,90],[20,12],[32,86]]]"}})
+	status(t, res, e, http.StatusUnprocessableEntity)
+	res, e = b.Post("/c/sign", url.Values{"consent": {"yes"}})
+	status(t, res, e, http.StatusUnprocessableEntity)
+	res, e = b.Post("/c/sign", url.Values{"consent": {"yes"}, "drawing": {"[[[10,90],[20,12],[32,86]]]"}})
+	status(t, res, e, http.StatusSeeOther)
+	eventually(t, "sealed verified session", func() bool { return get(t, c, r.ID).ArtifactsReady })
+	pkg, err := c.Artifact(ctx, r.ID, "evidence.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := verify.Package(pkg, env.VerifyOptions())
+	if report.Result != verify.Passed || !strings.Contains(fmt.Sprint(report), "app_session") {
+		t.Fatalf("unexpected evidence: %v", report)
 	}
 }

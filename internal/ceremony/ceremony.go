@@ -50,6 +50,10 @@ type ui struct {
 // Register adds the ceremony routes to mux.
 func Register(mux *http.ServeMux, s *service.Service, opts Options) {
 	u := &ui{s, opts}
+	mux.HandleFunc("GET /handoff", func(w http.ResponseWriter, _ *http.Request) {
+		u.render(w, http.StatusOK, view{Ceremony: &service.Ceremony{Locale: "en"}, T: texts("en"), Handoff: true})
+	})
+	mux.HandleFunc("POST /handoff", u.open)
 	mux.HandleFunc("GET /s/{token}", u.start)
 	mux.HandleFunc("POST /s/{token}", u.open)
 	mux.HandleFunc("GET /c", u.show)
@@ -108,6 +112,9 @@ func (u *ui) start(w http.ResponseWriter, r *http.Request) {
 func (u *ui) open(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, formLimit)
 	tok := r.PathValue("token")
+	if tok == "" {
+		tok = r.PostFormValue("token")
+	}
 	if !hmac.Equal([]byte(r.PostFormValue("nonce")), []byte(u.s.LinkNonce(tok))) {
 		u.fail(w, r, "en", &service.Error{Status: 403, Code: "bad_nonce"})
 		return
@@ -121,6 +128,13 @@ func (u *ui) open(w http.ResponseWriter, r *http.Request) {
 		Name: cookieName, Value: sec, Path: "/c", MaxAge: int(service.CeremonyTTL.Seconds()),
 		HttpOnly: true, Secure: u.opts.Secure, SameSite: http.SameSiteLaxMode,
 	})
+	if r.URL.Path == "/handoff" {
+		if c, err := u.s.Ceremony(r.Context(), sec); err == nil && c.Open && c.Challenge == "none" {
+			if err := u.s.SendCode(r.Context(), sec); err != nil {
+				_ = u.s.Report(r.Context(), r.Pattern, err)
+			}
+		}
+	}
 	http.Redirect(w, r, "/c", http.StatusSeeOther)
 }
 
@@ -140,6 +154,7 @@ type view struct {
 	// Token and LinkNonce are set on the page that asks before consuming a
 	// signing link.
 	Token, LinkNonce string
+	Handoff          bool
 }
 
 func (u *ui) show(w http.ResponseWriter, r *http.Request) {

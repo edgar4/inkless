@@ -255,7 +255,7 @@ paths:
       operationId: createSession
       summary: One-use signing link for an authenticated signer
       description: |
-        Refused unless the signer is `ready` or `viewed`, the assertion email equals the signer's email (case-insensitive) and the `return_url` origin (`scheme://host[:port]`) is allowed for the application. The link is valid for 10 minutes and can be opened once; opening it starts a 30-minute ceremony bound to that browser. The signer must still pass an email code sent by Inkless.
+        Refused unless the signer is `ready` or `viewed`, the assertion email equals the signer's email (case-insensitive) and the `return_url` origin (`scheme://host[:port]`) is allowed for the application. The default email_code link is valid for 10 minutes and can be opened once; opening it starts a 30-minute ceremony bound to that browser. For app_session requests, redirect directly to the returned URL within two minutes. An app_session assertion confirms review in the calling application and verified login within 30 minutes. An app_review assertion confirms review alone. All other cases require an Inkless email code.
 
         After signing or declining, the browser is redirected to `return_url` with the query parameters `request_id` and `outcome` (`signed` | `declined`) added.
       parameters:
@@ -586,14 +586,14 @@ components:
           maxItems: 10
           items: { $ref: "#/components/schemas/SignerInput" }
         routing: { type: string, enum: [parallel, sequential] }
-        assurance: { type: string, enum: [email_code], default: email_code }
-        consent_version: { type: string, enum: [v1, v2], default: v1 }
+        assurance: { type: string, enum: [email_code, app_session], default: email_code }
+        consent_version: { type: string, enum: [v1, v2, v3, v4], default: v1 }
         locale: { type: string, enum: [en, pt-PT], default: en, description: Language of the signing pages and consent text. }
         expires_at: { type: string, format: date-time, description: In the future and within one year }
         external_ref: { type: string, maxLength: 256, description: The application's reference; returned as given. }
         metadata:
           type: object
-          description: Up to 8 KiB. Opaque in v1. With v2 consent supply non-overlapping signature_fields covering every signer. Coordinates are ten-thousandths of the visible rotated page from its top left.
+          description: Up to 8 KiB. Opaque in v1. With v2 or v4 consent supply non-overlapping signature_fields covering every signer. Coordinates are ten-thousandths of the visible rotated page from its top left.
           properties:
             signature_fields:
               type: array
@@ -628,8 +628,8 @@ components:
         external_ref: { type: string, description: Empty when not given. }
         metadata: { type: object }
         routing: { type: string, enum: [parallel, sequential] }
-        assurance: { type: string, enum: [email_code] }
-        consent_version: { type: string, enum: [v1, v2] }
+        assurance: { type: string, enum: [email_code, app_session] }
+        consent_version: { type: string, enum: [v1, v2, v3, v4] }
         locale: { type: string, enum: [en, pt-PT] }
         expires_at: { type: string, format: date-time }
         document: { $ref: "#/components/schemas/Document" }

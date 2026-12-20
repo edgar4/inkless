@@ -6,6 +6,14 @@ const CurrentConsent = "v1"
 // consentTexts maps version and locale to the exact text shown to signers.
 // Published versions must never change; add a new version instead.
 var consentTexts = map[string]map[string]string{
+	"v3": {
+		"en":    "I reviewed the entire document and agree to sign it electronically. Inkless records my consent, verification method and signing session.",
+		"pt-PT": "Revi todo o documento e aceito assiná-lo eletronicamente. A Inkless regista o meu consentimento, o método de verificação e a sessão de assinatura.",
+	},
+	"v4": {
+		"en":    "I reviewed the entire document and the signature locations above. I agree to sign electronically and apply my drawing to all my assigned fields and the summary. Inkless records my consent, drawing, verification method and signing session.",
+		"pt-PT": "Revi todo o documento e os locais de assinatura acima. Aceito assinar eletronicamente e aplicar o meu desenho a todos os campos atribuídos e ao resumo. A Inkless regista o meu consentimento, o desenho, o método de verificação e a sessão de assinatura.",
+	},
 	"v2": {
 		"en":    "I reviewed the entire document and the signature locations shown above. I agree to sign electronically and apply my drawing to all my assigned fields and the summary. Inkless records my consent, drawing, email code verification and signing session as evidence.",
 		"pt-PT": "Revi todo o documento e os locais de assinatura indicados acima. Aceito assinar eletronicamente e aplicar a minha assinatura desenhada a todos os campos que me foram atribuídos e ao resumo. A Inkless regista o meu consentimento, o desenho, a verificação do código por email e a sessão de assinatura como prova.",

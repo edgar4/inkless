@@ -78,6 +78,10 @@ func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assert
 		}
 		out.URL = strings.TrimRight(s.cfg.BaseURL, "/") + "/s/" + tok
 		out.ExpiresAt = t.now.Add(LinkTTL)
+		if t.r.Assurance == client.AssuranceAppSession {
+			out.URL = strings.TrimRight(s.cfg.BaseURL, "/") + "/handoff#" + tok + "." + s.LinkNonce(tok)
+			out.ExpiresAt = t.now.Add(2 * time.Minute)
+		}
 		return t.x.InsertSession(ctx, &storage.Session{
 			ID: newID("ses"), TokenHash: sha(tok), RequestID: id, SignerRef: ref, Assertion: compact,
 			ReturnURL: returnURL, Nonce: token(), CreatedAt: t.now, LinkExpiresAt: out.ExpiresAt,
@@ -144,6 +148,9 @@ func (s *Service) OpenSession(ctx context.Context, tok, ip, ua string) (string, 
 		}
 		exp := now.Add(CeremonyTTL)
 		ss.OpenedAt, ss.BrowserHash, ss.CeremonyExpiresAt, ss.IP, ss.UserAgent = &now, sha(secret), &exp, ip, ua
+		if until, _ := appProof(r, ss); !until.IsZero() && until.Before(exp) {
+			ss.CeremonyExpiresAt = &until
+		}
 		return x.UpdateSession(ctx, ss)
 	})
 	if err != nil {
@@ -192,6 +199,7 @@ type Ceremony struct {
 	AttemptsLeft   int
 	DocumentSHA256 string
 	Pages          int
+	AppReview      bool
 	ConsentVersion string
 	ConsentText    string
 	// Open is true when the signer may act now.
@@ -266,6 +274,12 @@ func (s *Service) Ceremony(ctx context.Context, secret string) (*Ceremony, error
 		default:
 			c.Open = true
 		}
+		until, reviewed := appProof(r, ss)
+		c.AppReview = reviewed || sg.State == client.SignerViewed
+		if !until.IsZero() {
+			c.Challenge = "passed"
+			return nil
+		}
 		ch, err := latestChallenge(ctx, x, ss.ID)
 		if err != nil {
 			return err
@@ -300,6 +314,9 @@ func (s *Service) SendCode(ctx context.Context, secret string) error {
 		r, err := s.usable(ctx, x, ss)
 		if err != nil {
 			return err
+		}
+		if until, _ := appProof(r, ss); !until.IsZero() {
+			return nil
 		}
 		ch, err := latestChallenge(ctx, x, ss.ID)
 		if err != nil {
@@ -472,8 +489,28 @@ func (s *Service) usable(ctx context.Context, x storage.Tx, ss *storage.Session)
 	return r, nil
 }
 
-// passed returns the session's passed, unused challenge.
-func passed(ctx context.Context, x storage.Tx, ss *storage.Session) (*storage.Challenge, error) {
+func appProof(r *storage.Request, ss *storage.Session) (until time.Time, reviewed bool) {
+	if r.Assurance != client.AssuranceAppSession || ss.OpenedAt == nil {
+		return time.Time{}, false
+	}
+	var a client.Assertion
+	if json.Unmarshal(ss.Assertion, &a) != nil {
+		return time.Time{}, false
+	}
+	if a.Assurance != client.AssuranceAppSession {
+		return time.Time{}, a.Assurance == client.AssuranceAppReview
+	}
+	expiry := a.AuthenticatedAt.Add(30 * time.Minute)
+	if a.AuthenticatedAt.After(ss.CreatedAt) || !ss.OpenedAt.Before(expiry) {
+		return time.Time{}, true
+	}
+	return expiry, true
+}
+
+func passed(ctx context.Context, x storage.Tx, ss *storage.Session, r *storage.Request) (*storage.Challenge, error) {
+	if until, _ := appProof(r, ss); !until.IsZero() {
+		return nil, nil
+	}
 	ch, err := latestChallenge(ctx, x, ss.ID)
 	if err != nil {
 		return nil, err
@@ -496,10 +533,11 @@ func (s *Service) Document(ctx context.Context, secret, ip, ua string, full bool
 		if err != nil {
 			return err
 		}
-		if _, err = s.usable(ctx, x, ss); err != nil {
+		r, err := s.usable(ctx, x, ss)
+		if err != nil {
 			return err
 		}
-		if _, err = passed(ctx, x, ss); err != nil {
+		if _, err = passed(ctx, x, ss, r); err != nil {
 			return err
 		}
 		t, err := s.load(ctx, x, "", ss.RequestID)
@@ -588,7 +626,7 @@ func (s *Service) Submit(ctx context.Context, secret string, sub *Submission) er
 		if lerr := signerLocked(ctx, x, t.r.ID, ss.SignerRef, t.now); lerr != nil {
 			return lerr
 		}
-		ch, err := passed(ctx, x, ss)
+		ch, err := passed(ctx, x, ss, t.r)
 		if err != nil {
 			return err
 		}
@@ -599,13 +637,17 @@ func (s *Service) Submit(ctx context.Context, secret string, sub *Submission) er
 		if sub.DocumentSHA256 != d.SHA256 {
 			return errf(409, "document_mismatch", "the reviewed document is not the stored document")
 		}
-		if !sub.Decline && sg.State != client.SignerViewed {
+		if _, reviewed := appProof(t.r, ss); !sub.Decline && !reviewed && sg.State != client.SignerViewed {
 			return errf(409, "document_not_viewed", "the document must be opened before it can be signed")
+		}
+		proof := evidence.Challenge{Method: client.AssuranceAppSession, Result: evidence.ChallengePassed}
+		if ch != nil {
+			proof.Method, proof.Attempts = evidence.ChallengeEmail, ch.Attempts
 		}
 		data := evidence.SignedData{
 			DocumentSHA256: d.SHA256,
 			Consent:        evidence.ConsentRecord{Version: t.r.ConsentVersion, Accepted: sub.Consent},
-			Challenge:      evidence.Challenge{Method: evidence.ChallengeEmail, Result: evidence.ChallengePassed, Attempts: ch.Attempts},
+			Challenge:      proof,
 			Assertion:      ss.Assertion,
 			IP:             sub.IP,
 			UserAgent:      sub.UserAgent,
@@ -630,7 +672,7 @@ func (s *Service) Submit(ctx context.Context, secret string, sub *Submission) er
 			if !sub.Consent {
 				return errf(422, "consent_required", "consent is required to sign")
 			}
-			if t.r.ConsentVersion == client.FieldConsent && sub.Drawing == "" {
+			if fieldConsent(t.r.ConsentVersion) && sub.Drawing == "" {
 				return errf(422, "invalid_request", "draw your signature for the assigned fields")
 			}
 			if sub.Drawing != "" {
@@ -659,9 +701,11 @@ func (s *Service) Submit(ctx context.Context, secret string, sub *Submission) er
 		if err := x.UpdateSession(ctx, ss); err != nil {
 			return err
 		}
-		ch.UsedAt = &t.now
-		if err := x.UpdateChallenge(ctx, ch); err != nil {
-			return err
+		if ch != nil {
+			ch.UsedAt = &t.now
+			if err := x.UpdateChallenge(ctx, ch); err != nil {
+				return err
+			}
 		}
 		return t.finish()
 	})

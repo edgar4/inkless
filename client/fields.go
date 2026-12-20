@@ -39,5 +39,8 @@ func (in *CreateSigningRequest) SetSignatureFields(fields []SignatureField) erro
 		return fmt.Errorf("signature metadata: %w", err)
 	}
 	in.Metadata, in.ConsentVersion = data, FieldConsent
+	if in.Assurance == AssuranceAppSession {
+		in.ConsentVersion = "v4"
+	}
 	return nil
 }
