@@ -12,6 +12,7 @@ Let people sign PDFs from your app and keep the files on your own server. The si
 | Add signing to my app | [Create a signing request](integration.md) |
 | Make signing look like my product | [Set a logo, colors and font](integration.md#match-your-brand) |
 | Set up a server | [Choose a key and set up HTTPS](production.md) |
+| Check or back up a running server | [Run inkless doctor](operations.md#deployment) or [back up and restore](operations.md#back-up-and-restore) |
 | Check a file someone sent me | [Verify a PDF or ZIP](verification.md) |
 | Update an existing installation | [Read the upgrade notes](integration.md#contract-changes) |
 | Understand the code | [Follow a request](architecture.md) or [browse design decisions](decisions.md) |

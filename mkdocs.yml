@@ -37,6 +37,7 @@ nav:
       - Connect your app: integration.md
       - API reference: https://github.com/edgar4/inkless/blob/main/api/openapi.yaml
       - Go client: https://pkg.go.dev/github.com/edgar4/inkless/client
+      - TypeScript client: https://github.com/edgar4/inkless/tree/main/clients/typescript
   - Run your server:
       - Set up for production: production.md
       - Settings and maintenance: operations.md

@@ -90,10 +90,11 @@ Inkless seals the PDF. The signing record shows how each person was verified and
 
 ## Run Inkless on your own server
 
-The [production guide](docs/production.md) walks you through HTTPS, email delivery, signing keys and timestamps. You can keep documents on disk or use S3, and choose SQLite, PostgreSQL or MySQL.
+The [production guide](docs/production.md) walks you through HTTPS, email delivery, signing keys and timestamps. You can keep documents on disk or use S3, and choose SQLite, PostgreSQL or MySQL. The [deployment templates](deploy) run Inkless behind Caddy with one `docker compose up`, and `inkless doctor` checks every part of the setup.
 
 - [Run the published Docker image](docs/operations.md#docker)
-- [Configure storage, backups and retention](docs/operations.md)
+- [Back up and restore](docs/operations.md#back-up-and-restore), tested in CI by a recovery drill
+- [Configure storage and retention](docs/operations.md)
 - [Set up and rotate signing keys](docs/key-management.md)
 - [See how the PAdES seal works](docs/adr/0007-strict-pades.md) and [explore the evidence package](docs/evidence-format.md)
 - [Explore the architecture](docs/architecture.md) and [design decisions](docs/adr)
