@@ -76,7 +76,10 @@
     <iframe src="/c/document.pdf" title="{{.T.review}}"></iframe>
     <p><a href="/c/document.pdf" target="_blank" rel="noopener">{{.T.open_tab}}</a> ({{if eq .Pages 1}}{{.T.one_page}}{{else}}{{.Pages}} {{.T.pages}}{{end}})</p>
     {{end}}
-    <p class="digest">{{.T.digest}}: {{.DocumentSHA256}}</p>
+    <details>
+      <summary>{{.T.document_details}}</summary>
+      <p class="digest">{{.T.digest}}: {{.DocumentSHA256}}</p>
+    </details>
   </div>
   <div class="card">
     <form method="post" action="/c/sign">
