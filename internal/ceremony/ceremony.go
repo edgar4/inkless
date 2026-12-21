@@ -230,7 +230,25 @@ func (u *ui) after(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	e, tr := u.s.Report(r.Context(), r.Pattern, err), texts(c.Locale)
-	u.render(w, e.Status, view{Ceremony: c, T: tr, Message: message(tr, e)})
+	msg := message(tr, e)
+	switch e.Code {
+	case "invalid_request":
+		if r.Pattern == "POST /c/decline" {
+			msg = tr["msg_reason_long"]
+		}
+	case "code_locked", "code_expired":
+		msg = ""
+	case "code_incorrect":
+		if c.Challenge != "pending" {
+			msg = ""
+		}
+	case "too_many_codes":
+		if c.CodeSendsLeft == 0 && c.Challenge != "pending" {
+			msg = ""
+		}
+	}
+
+	u.render(w, e.Status, view{Ceremony: c, T: tr, Message: msg})
 }
 
 func (u *ui) code(w http.ResponseWriter, r *http.Request) {
@@ -249,7 +267,7 @@ func (u *ui) submit(decline bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 		if err := r.ParseForm(); err != nil {
-			http.Error(w, "Invalid form", http.StatusBadRequest)
+			u.after(w, r, &service.Error{Status: http.StatusBadRequest, Code: "invalid_form"})
 			return
 		}
 		err := u.s.Submit(r.Context(), secret(r), &service.Submission{

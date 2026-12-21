@@ -53,6 +53,7 @@ func TestAcceptance(t *testing.T) {
 				{"ReplayedSessionLink", testReplayedSessionLink},
 				{"ReplayedCode", testReplayedCode},
 				{"CodeLockout", testCodeLockout},
+				{"CodeSendLimit", testCodeSendLimit},
 				{"SignAfterRevoke", testSignAfterRevoke},
 				{"SignAfterExpiry", testSignAfterExpiry},
 				{"ConcurrentSigningSameSigner", testConcurrentSigningSameSigner},
@@ -303,10 +304,40 @@ func testCodeLockout(t *testing.T) {
 		resp, err = b.Post("/c/verify", url.Values{"code": {wrong}})
 		status(t, resp, err, http.StatusUnprocessableEntity)
 	}
+	if !strings.Contains(resp.Body, "Send a new code") || strings.Contains(resp.Body, "latest email") {
+		t.Fatal("the locked code should be replaced, not retried")
+	}
 	resp, err = b.Post("/c/verify", url.Values{"code": {code}})
 	status(t, resp, err, http.StatusTooManyRequests)
 	resp, err = b.Get("/c/document.pdf")
 	status(t, resp, err, http.StatusConflict)
+}
+
+func testCodeSendLimit(t *testing.T) {
+	c, _ := newApp(t, "")
+	r := issued(t, c, "parallel", 1)
+	for _, sends := range []int{3, 3, 3, 1, 0} {
+		b := testenv.NewBrowser(env.URL)
+		resp, err := b.Open(mustSession(t, c, r, "s1"))
+		status(t, resp, err, http.StatusSeeOther)
+		resp, err = b.Get("/c")
+		status(t, resp, err, http.StatusOK)
+		if sends == 0 {
+			if strings.Contains(resp.Body, `action="/c/code"`) || !strings.Contains(resp.Body, "contact the sender") {
+				t.Fatal("no codes left across sessions, expected help instead of a send button")
+			}
+			return
+		}
+		for range sends {
+			resp, err = b.Post("/c/code", nil)
+			status(t, resp, err, http.StatusSeeOther)
+			resp, err = b.Get("/c")
+			status(t, resp, err, http.StatusOK)
+		}
+		if strings.Contains(resp.Body, `action="/c/code"`) || !strings.Contains(resp.Body, `action="/c/verify"`) {
+			t.Fatal("the last code should still work without offering another send")
+		}
+	}
 }
 
 func testSignAfterRevoke(t *testing.T) {
@@ -697,7 +728,7 @@ func testSignRequiresDocumentView(t *testing.T) {
 	status(t, resp, err, http.StatusOK)
 	resp, err = b.Sign()
 	status(t, resp, err, http.StatusConflict)
-	if !strings.Contains(resp.Body, "Open the full document with the link above before signing.") {
+	if !strings.Contains(resp.Body, "Open the full document before signing.") {
 		t.Fatal("missing explanation")
 	}
 	resp, err = b.Embed("/c/document.pdf")
@@ -736,7 +767,7 @@ func testSignerLockout(t *testing.T) {
 		if session == 1 {
 			resp, err = b.Get("/c")
 			status(t, resp, err, http.StatusOK)
-			if !strings.Contains(resp.Body, "Too many wrong codes were entered for this signature") {
+			if !strings.Contains(resp.Body, "Too many incorrect codes.") {
 				t.Fatal("locked signer is not told")
 			}
 		}
@@ -881,6 +912,9 @@ func testPlacedSignatures(t *testing.T) {
 		browser := ready(t, c, r, ref)
 		page, requestErr := browser.Get("/c")
 		status(t, page, requestErr, http.StatusOK)
+		if !strings.Contains(page.Body, "Draw once") || strings.Contains(page.Body, "Draw your signature (optional)") {
+			t.Fatal("expected instructions for assigned signatures")
+		}
 		if strings.Count(page.Body, "<rect ") != 2-i {
 			t.Fatal("incorrect signer locations")
 		}

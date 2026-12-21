@@ -10,13 +10,13 @@
 <body>
 <header>{{if .AppName}}<small>{{.T.from}}</small><strong>{{.AppName}}</strong>{{else}}<strong>{{.T.title}}</strong>{{end}}</header>
 <main>
-{{if .Message}}<div class="msg" role="alert">{{.Message}}</div>{{end}}
+{{if and .Message (not .Closed)}}<div class="msg" role="alert">{{.Message}}</div>{{end}}
 {{if .Handoff}}
   <form method="post" action="/handoff" id="handoff">
     <input type="hidden" name="token">
     <input type="hidden" name="nonce">
-    <p role="status">{{.T.title}}…</p>
-    <noscript>{{.T.enable}}</noscript>
+    <p role="status">{{.T.opening}}</p>
+    <noscript>{{.T.enable_open}}</noscript>
   </form>
   <script src="/c/signature.js" defer></script>
 {{else if .LinkNonce}}
@@ -35,38 +35,46 @@
     {{if or (eq .ConsentVersion "v3") (eq .ConsentVersion "v4")}}<script src="/c/signature.js" defer></script>{{end}}{{end}}
   </div>
   {{else if not .Open}}
-  <div class="card"><p>{{index .T (printf "closed_%s" .Closed)}}</p></div>
+  <div class="card"><p>{{index .T (printf "msg_%s" .Closed)}}</p></div>
   {{else if ne .Challenge "passed"}}
   <div class="card">
     <p>{{.SignerName}}</p>
     {{if eq .Challenge "pending"}}
       <p>{{.T.code_sent}} <strong>{{.MaskedEmail}}</strong>.</p>
+      <p>{{.T.code_help}}</p>
       <form method="post" action="/c/verify">
         <input type="hidden" name="nonce" value="{{.Nonce}}">
         <label for="code">{{.T.code_label}}</label><br>
         <input id="code" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required autofocus>
         <button type="submit">{{.T.code_check}}</button>
-        <small>{{.AttemptsLeft}} {{.T.attempts_left}}</small>
+        <small>{{if eq .AttemptsLeft 1}}{{.T.one_try}}{{else}}{{.AttemptsLeft}} {{.T.attempts_left}}{{end}}</small>
       </form>
-    {{else}}
+    {{else if and (eq .Challenge "none") (gt .CodeSendsLeft 0)}}
       <p>{{.T.code_intro}} <strong>{{.MaskedEmail}}</strong>.</p>
+    {{else if eq .Challenge "expired"}}
+      <p>{{.T.msg_code_expired}}</p>
+    {{else if eq .Challenge "locked"}}
+      <p>{{.T.msg_code_locked}}</p>
     {{end}}
     {{if gt .CodeSendsLeft 0}}
     <form method="post" action="/c/code">
       <input type="hidden" name="nonce" value="{{.Nonce}}">
       <p><button type="submit" {{if eq .Challenge "pending"}}class="secondary"{{end}}>{{if eq .Challenge "none"}}{{.T.code_send}}{{else}}{{.T.code_resend}}{{end}}</button></p>
     </form>
+    {{else if ne .Challenge "pending"}}
+      <p>{{.T.msg_too_many_codes}}</p>
     {{end}}
   </div>
   {{else}}
   <div class="card">
     {{if .AppReview}}
     <strong>{{.SignerName}}</strong>
-    <a href="/c/document.pdf" target="_blank" rel="noopener">{{.T.review}}</a>
+    <a href="/c/document.pdf" target="_blank" rel="noopener">{{.T.review_again}}</a>
     {{else}}
     <h1>{{.T.review}}</h1>
+    <p>{{.T.review_help}}</p>
     <iframe src="/c/document.pdf" title="{{.T.review}}"></iframe>
-    <p><a href="/c/document.pdf" target="_blank" rel="noopener">{{.T.open_tab}}</a> ({{.Pages}} {{.T.pages}})</p>
+    <p><a href="/c/document.pdf" target="_blank" rel="noopener">{{.T.open_tab}}</a> ({{if eq .Pages 1}}{{.T.one_page}}{{else}}{{.Pages}} {{.T.pages}}{{end}})</p>
     {{end}}
     <p class="digest">{{.T.digest}}: {{.DocumentSHA256}}</p>
   </div>
@@ -88,7 +96,7 @@
       {{end}}
       <details class="drawing" hidden {{if .Fields}}open data-required{{end}}>
         <summary>{{if .Fields}}{{.T.required}}{{else}}{{.T.draw}}{{end}}</summary>
-        <p>{{.T.print}}</p>
+        <p>{{if .Fields}}{{.T.print_fields}}{{else}}{{.T.print}}{{end}} {{.T.drawing_saved}}</p>
         <canvas id="signature" width="720" height="216" aria-label="{{if .Fields}}{{.T.required}}{{else}}{{.T.draw}}{{end}}"></canvas>
         <input type="hidden" name="drawing" autocomplete="off">
         <p role="alert" hidden>{{if .Fields}}{{.T.retry}}{{else}}{{.T.redraw}}{{end}}</p>
@@ -103,6 +111,7 @@
     </form>
     <details>
       <summary>{{.T.decline_toggle}}</summary>
+      <p>{{.T.decline_help}}</p>
       <form method="post" action="/c/decline">
         <input type="hidden" name="nonce" value="{{.Nonce}}">
         <input type="hidden" name="document_sha256" value="{{.DocumentSHA256}}">
