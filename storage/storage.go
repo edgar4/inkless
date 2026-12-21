@@ -179,6 +179,8 @@ type Application struct {
 	Name string
 	// BrandColor is the color of the signing pages, as a CSS hex value.
 	BrandColor string
+	// Theme is the JSON-encoded look of the signing pages; empty means defaults.
+	Theme []byte
 	// WebhookURL is where events are delivered; empty disables webhooks.
 	WebhookURL string
 	// AllowedOrigins are the origins a session's ReturnURL may point to.

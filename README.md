@@ -3,9 +3,22 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/edgar4/inkless.svg)](https://pkg.go.dev/github.com/edgar4/inkless)
 [![ci](https://github.com/edgar4/inkless/actions/workflows/ci.yml/badge.svg)](https://github.com/edgar4/inkless/actions/workflows/ci.yml)
 
-Inkless lets people sign PDFs from your app. You run it on your own server and keep the signed documents. If you ever take the server offline, you can still check whether a document has changed since it was signed.
+**Open-source e-signatures that look like your product.** Add PDF signing to your app, run it on your own server and keep every signed document. Signers see your logo, colors and fonts, not someone else's brand.
 
-[Documentation](https://edgar4.github.io/inkless/) · [Signing flow diagram](docs/architecture.md#how-the-parts-fit-together)
+[Documentation](https://edgar4.github.io/inkless/) · [Try it in one command](#try-it-locally) · [Signing flow diagram](docs/architecture.md#how-the-parts-fit-together)
+
+![A tenant signing a lease on a Harbor & Pine Lettings page, with the company's logo, green buttons and serif font](docs/assets/screenshots/signing-page.png)
+
+## Why Inkless
+
+- **Your brand.** Give each app its own logo, colors, font and corner style. Signing pages work on phones and tablets, and people can sign with a finger. [See the options](docs/integration.md#match-your-brand).
+- **Your server, your files.** Run one Go binary or the Docker image. Store data in SQLite, PostgreSQL or MySQL and documents on disk or in S3. You pay no per-document fees, and documents stay on your servers.
+- **Proof you can check later.** Every finished PDF is sealed and timestamped and comes with an evidence package. Anyone with the verification files can check it offline, even after your server is gone.
+- **A small API.** Upload a PDF, add signers, open a signing link and get a webhook when it's done. Use the [Go client](https://pkg.go.dev/github.com/edgar4/inkless/client) or call the [HTTP API](api/openapi.yaml) from any language.
+
+The same signing step with the default look, a light brand and a dark brand:
+
+![Signing pages for three apps: the default look, a light green brand and a dark brand](docs/assets/screenshots/themes.png)
 
 ## How signing works
 
@@ -19,6 +32,10 @@ Imagine a landlord and a tenant signing a lease.
 | --- | --- |
 | `final.pdf` | The lease with a summary showing who signed and when. |
 | `evidence.zip` | The signed PDF and a record of how each person was verified, what they agreed to and when they signed. |
+
+In the finished lease, each signature sits on its line, and the summary page lists who signed, when and how they were verified.
+
+<img src="docs/assets/screenshots/signed-pdf.png" width="560" alt="The signed lease with both signatures on their lines, followed by the signing summary page">
 
 People can draw their signature with a mouse, pen or finger. If you [choose where signatures go](docs/integration.md#placing-signatures), each person draws once and Inkless fills in all their spots. Otherwise, drawing is optional.
 
@@ -59,6 +76,12 @@ inkless apps create -name "My App" -origin http://localhost:3000 -webhook-url ht
 ```
 
 Save the app ID, API key and webhook secret. Inkless shows them only once.
+
+Make the signing pages match your product. Every setting is optional, and anything you leave out keeps a clean default.
+
+```bash
+inkless apps update -logo logo.svg -color "#2d6a4f" -font "Inter, Helvetica Neue" -radius 6 APP_ID
+```
 
 Follow the [integration guide](docs/integration.md) to upload a PDF, create signing links and download the finished files. You can use the [Go client](examples/client/main.go) or call the [HTTP API](api/openapi.yaml) from any language.
 

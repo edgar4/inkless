@@ -98,9 +98,10 @@ func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assert
 func (s *Service) LinkNonce(tok string) string { return hex.EncodeToString(s.hmac("link", tok)) }
 
 // PeekLink reports whether the link token tok can still be opened, without
-// consuming it.
-func (s *Service) PeekLink(ctx context.Context, tok string) error {
-	return s.tx(ctx, func(x storage.Tx) error {
+// consuming it, and returns the application's look and the request's locale.
+func (s *Service) PeekLink(ctx context.Context, tok string) (*Ceremony, error) {
+	var c *Ceremony
+	err := s.tx(ctx, func(x storage.Tx) error {
 		ss, err := x.SessionByToken(ctx, sha(tok))
 		if errors.Is(err, storage.ErrNotFound) {
 			return errLinkInvalid
@@ -111,8 +112,22 @@ func (s *Service) PeekLink(ctx context.Context, tok string) error {
 		if ss.OpenedAt != nil || !s.now().Before(ss.LinkExpiresAt) {
 			return errLinkInvalid
 		}
+		r, err := x.Request(ctx, ss.RequestID)
+		if err != nil {
+			return err
+		}
+		a, err := x.Application(ctx, r.ApplicationID)
+		if err != nil {
+			return err
+		}
+		b, err := branding(a)
+		if err != nil {
+			return err
+		}
+		c = &Ceremony{Branding: *b, Locale: r.Locale}
 		return nil
 	})
+	return c, err
 }
 
 // OpenSession consumes a session link and returns the browser secret that
@@ -180,10 +195,9 @@ func latestChallenge(ctx context.Context, x storage.Tx, sessionID string) (*stor
 
 // Ceremony is what the signing pages render.
 type Ceremony struct {
-	Fields      []client.SignatureField
-	Nonce       string
-	AppName     string
-	BrandColor  string
+	Fields []client.SignatureField
+	Nonce  string
+	Branding
 	Locale      string
 	SignerName  string
 	MaskedEmail string
@@ -228,8 +242,12 @@ func (s *Service) Ceremony(ctx context.Context, secret string) (*Ceremony, error
 		if err != nil {
 			return err
 		}
+		b, err := branding(a)
+		if err != nil {
+			return err
+		}
 		c = &Ceremony{
-			Nonce: ss.Nonce, AppName: a.Name, BrandColor: a.BrandColor, Locale: r.Locale, RequestID: r.ID, Outcome: ss.Outcome,
+			Nonce: ss.Nonce, Branding: *b, Locale: r.Locale, RequestID: r.ID, Outcome: ss.Outcome,
 			DocumentSHA256: d.SHA256, Pages: d.Pages,
 			ConsentVersion: r.ConsentVersion, ConsentText: ConsentText(r.ConsentVersion, r.Locale),
 		}

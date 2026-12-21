@@ -86,3 +86,41 @@ func TestSigningGuidance(t *testing.T) {
 		})
 	}
 }
+
+func TestTheme(t *testing.T) {
+	css := themeCSS(&service.Branding{})
+	for _, want := range []string{"--brand: #1f4e79", "--on-brand: #ffffff", "--bg: #f4f5f7", "--radius: 8px", "--font: system-ui"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("default theme lacks %q: %s", want, css)
+		}
+	}
+	radius := 0
+	css = themeCSS(&service.Branding{BrandColor: "#f5c400", Theme: service.Theme{Font: "Source Sans 3, Inter", Radius: &radius}})
+	for _, want := range []string{"--on-brand: #111111", "--radius: 0px", `--font: "Source Sans 3", "Inter", system-ui`} {
+		if !strings.Contains(css, want) {
+			t.Errorf("custom theme lacks %q: %s", want, css)
+		}
+	}
+
+	render := func(b service.Branding) string {
+		t.Helper()
+		var body strings.Builder
+		if err := page.Execute(&body, view{Ceremony: &service.Ceremony{Branding: b, Locale: "en"}, T: texts("en")}); err != nil {
+			t.Fatal(err)
+		}
+		return body.String()
+	}
+	plain := render(service.Branding{})
+	if !strings.Contains(plain, `href="/c/style.css"`) || !strings.Contains(plain, "Secured by") || strings.Contains(plain, "<img") {
+		t.Fatalf("default page: %s", plain)
+	}
+	branded := render(service.Branding{AppID: "app_1", AppName: "Acme", Theme: service.Theme{Logo: []byte("<svg/>"), HidePoweredBy: true}})
+	for _, want := range []string{`href="/c/style.css?app=app_1"`, `<img src="/c/logo?app=app_1" alt="Acme">`} {
+		if !strings.Contains(branded, want) {
+			t.Errorf("branded page lacks %q", want)
+		}
+	}
+	if strings.Contains(branded, "Secured by") || strings.Contains(branded, "Inkless") {
+		t.Errorf("branded page mentions Inkless: %s", branded)
+	}
+}

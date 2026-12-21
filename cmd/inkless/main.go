@@ -23,9 +23,11 @@ const usage = `usage:
   inkless healthcheck
   inkless merge -out FILE FILE FILE...
   inkless verify [-root T] [-keys FILE]... [-seal-ca FILE] [-tsa-ca FILE] [-json] FILE
-  inkless apps create -name NAME [-origin URL]... [-webhook-url URL] [-color #rrggbb]
+  inkless apps create -name NAME [-origin URL]... [-webhook-url URL] [THEME FLAGS]
   inkless apps list
-  inkless apps update [-name N] [-origin URL]... [-webhook-url URL] [-color C] APP_ID
+  inkless apps update [-name N] [-origin URL]... [-webhook-url URL] [THEME FLAGS] APP_ID
+      THEME FLAGS: [-color #rrggbb] [-background #rrggbb] [-surface #rrggbb] [-text #rrggbb]
+                   [-font "Family, Family"] [-radius 0-24] [-logo FILE] [-powered-by=false]
   inkless apps rotate-key APP_ID
   inkless apps rotate-secret [-overlap 24h] APP_ID
   inkless keys root -out root.key

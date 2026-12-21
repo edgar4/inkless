@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"fmt"
 	"html/template"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -24,9 +25,7 @@ var baseCSS string
 //go:embed signature.js
 var signatureJS string
 
-const defaultBrand = "#1f4e79"
-
-const pageCSP = "default-src 'none'; style-src 'self'; script-src 'self'; frame-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+const pageCSP = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; frame-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
 
 const formLimit = 16 << 10
 
@@ -58,6 +57,7 @@ func Register(mux *http.ServeMux, s *service.Service, opts Options) {
 	mux.HandleFunc("POST /s/{token}", u.open)
 	mux.HandleFunc("GET /c", u.show)
 	mux.HandleFunc("GET /c/style.css", u.style)
+	mux.HandleFunc("GET /c/logo", u.logo)
 	mux.HandleFunc("GET /c/signature.js", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -102,11 +102,12 @@ func secret(r *http.Request) string {
 
 func (u *ui) start(w http.ResponseWriter, r *http.Request) {
 	tok := r.PathValue("token")
-	if err := u.s.PeekLink(r.Context(), tok); err != nil {
+	c, err := u.s.PeekLink(r.Context(), tok)
+	if err != nil {
 		u.fail(w, r, "en", err)
 		return
 	}
-	u.render(w, http.StatusOK, view{Ceremony: &service.Ceremony{Locale: "en"}, T: texts("en"), Token: tok, LinkNonce: u.s.LinkNonce(tok)})
+	u.render(w, http.StatusOK, view{Ceremony: c, T: texts(c.Locale), Token: tok, LinkNonce: u.s.LinkNonce(tok)})
 }
 
 func (u *ui) open(w http.ResponseWriter, r *http.Request) {
@@ -138,13 +139,48 @@ func (u *ui) open(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/c", http.StatusSeeOther)
 }
 
-func (u *ui) style(w http.ResponseWriter, r *http.Request) {
-	brand := defaultBrand
-	if c, err := u.s.Ceremony(r.Context(), secret(r)); err == nil && c.BrandColor != "" {
-		brand = c.BrandColor
+func (u *ui) branding(r *http.Request) *service.Branding {
+	if id := r.URL.Query().Get("app"); id != "" {
+		if b, err := u.s.Branding(r.Context(), id); err == nil {
+			return b
+		}
 	}
+	return &service.Branding{}
+}
+
+func (u *ui) style(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	_, _ = fmt.Fprintf(w, ":root { --brand: %s; }\n%s", brand, baseCSS) //nolint:gosec // G705: brand is a validated #rrggbb value served as text/css
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = io.WriteString(w, themeCSS(u.branding(r))+baseCSS) //nolint:gosec // G705: every theme value is validated and served as text/css
+}
+
+func (u *ui) logo(w http.ResponseWriter, r *http.Request) {
+	b := u.branding(r).Theme.Logo
+	ct := service.LogoType(b)
+	if ct == "" {
+		http.NotFound(w, r)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", ct)
+	h.Set("Cache-Control", "no-cache")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	_, _ = w.Write(b) //nolint:gosec // G705: an operator-set image served with nosniff and a sandbox CSP
+}
+
+func themeCSS(b *service.Branding) string {
+	c := service.ThemeColors(b.BrandColor, &b.Theme)
+	onBrand := "#ffffff"
+	if service.Contrast(c.Brand, onBrand) < service.Contrast(c.Brand, "#111111") {
+		onBrand = "#111111"
+	}
+	font := `system-ui, -apple-system, "Segoe UI", sans-serif`
+	if fs := b.Theme.FontFamilies(); len(fs) > 0 {
+		font = `"` + strings.Join(fs, `", "`) + `", ` + font
+	}
+	return fmt.Sprintf(":root { --brand: %s; --on-brand: %s; --bg: %s; --surface: %s; --text: %s; --radius: %dpx; --font: %s; }\n",
+		c.Brand, onBrand, c.Background, c.Surface, c.Text, b.Theme.RadiusOrDefault(), font)
 }
 
 type view struct {

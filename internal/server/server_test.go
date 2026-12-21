@@ -86,7 +86,7 @@ var seq atomic.Int64
 
 func newApp(t *testing.T, webhook string) (*client.Client, *service.Credentials) {
 	t.Helper()
-	creds, err := env.Service.CreateApplication(context.Background(), service.ApplicationSettings{
+	creds, err := env.Service.CreateApplication(context.Background(), &service.ApplicationSettings{
 		Name: "Synthetic App " + t.Name(), WebhookURL: webhook, AllowedOrigins: []string{origin},
 	})
 	if err != nil {

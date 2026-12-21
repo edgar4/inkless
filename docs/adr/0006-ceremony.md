@@ -15,4 +15,4 @@ The original email flow works without JavaScript when no drawing is required. [A
 
 ## What the page can load
 
-Inkless serves HTML with the app's name and color. We deferred logos because they need safe image uploads. The page uses `default-src 'none'`, allows scripts and styles only from the same origin and sets `frame-ancestors 'none'`, `no-store` and `no-referrer`.
+Inkless serves HTML in the app's [theme](../integration.md#match-your-brand). Only the operator sets a theme, through the command line. Inkless validates every value before it reaches the stylesheet and serves the logo from its own origin at `/c/logo`, with `nosniff` and a sandboxing CSP so an SVG can't run scripts. The page uses `default-src 'none'`, allows images, scripts and styles only from the same origin and sets `frame-ancestors 'none'`, `no-store` and `no-referrer`.

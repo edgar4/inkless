@@ -16,6 +16,32 @@ Save the app ID, API key and webhook secret. Inkless shows them only once. Use t
 
 To change credentials later, `apps rotate-key` replaces the API key immediately. With `apps rotate-secret -overlap 24h`, Inkless signs updates with every unexpired secret. You have a day to switch your receiver to the new one.
 
+## Match your brand
+
+Signers should feel they never left your app. Each app has its own name, logo, colors, font and corner style, and Inkless uses them on every signing page, including the first one. Without these settings, the pages use a neutral blue-and-grey look.
+
+```bash
+inkless apps update -logo logo.svg -color "#2d6a4f" -background "#f3f1ea" -text "#1d2b24" \
+  -font "Source Sans 3, Helvetica Neue" -radius 4 APP_ID
+```
+
+![The same signing step with the default look, a light brand and a dark brand](assets/screenshots/themes.png)
+
+| Flag | Sets | Default |
+| --- | --- | --- |
+| `-logo FILE` | PNG, JPEG, WebP or SVG up to 64 KB, shown in the header instead of the app name. Pass `-logo ""` to remove it. | App name |
+| `-color` | Buttons, links and focus rings | `#1f4e79` |
+| `-background` | Page background | `#f4f5f7` |
+| `-surface` | Cards and the header | `#ffffff` |
+| `-text` | Text | `#1b1b1b` |
+| `-font` | Up to five font families, tried before the system font. Inkless doesn't load web fonts, so name fonts your signers have or that fall back well. | System font |
+| `-radius` | Corner radius from 0 to 24 pixels | `8` |
+| `-powered-by=false` | Removes the "Secured by Inkless" line from the footer | Shown |
+
+Inkless checks contrast when you change colors. Text must reach 4.5:1 on the background and surface, and the brand color 3:1 on the surface, so signers can always read the consent text. Button text switches between white and near-black to stay readable.
+
+Run Inkless on your own subdomain, such as `sign.example.com`, so the address matches too. See the [production guide](production.md).
+
 <a id="default-email-code-flow"></a>
 
 ## Sign with an email code
@@ -158,6 +184,12 @@ To keep the files on your computer, use [offline verification](verification.md) 
 ## Upgrade notes
 
 Check your current version before upgrading. The notes below cover changes in behavior. All existing endpoints, fields and event names stayed in place.
+
+### Unreleased
+
+- Apps can [match your brand](#match-your-brand) with a logo, colors, font and corner radius. The start page now uses the app's look and the request's language.
+- The signing pages have a light header instead of a solid brand-colored bar. The footer no longer names Inkless in its first line. A "Secured by Inkless" line follows unless you set `-powered-by=false`.
+- `apps create` and color changes in `apps update` reject colors with too little contrast. Other updates to an existing app still work.
 
 ### v0.4.0
 

@@ -114,7 +114,7 @@ func run(ctx context.Context, driver, out string, logf func(string, ...any)) err
 	rc := &receiver{}
 	hooks := httptest.NewServer(rc)
 	defer hooks.Close()
-	creds, err := env.Service.CreateApplication(ctx, service.ApplicationSettings{
+	creds, err := env.Service.CreateApplication(ctx, &service.ApplicationSettings{
 		Name: "Example Lettings (synthetic)", BrandColor: "#2d6a4f",
 		WebhookURL: hooks.URL, AllowedOrigins: []string{"https://app.example.test"},
 	})

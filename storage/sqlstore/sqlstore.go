@@ -301,19 +301,30 @@ func (t *txn) InsertApplication(ctx context.Context, a storage.Application) erro
 	if err != nil {
 		return err
 	}
-	_, err = t.exec(ctx, `INSERT INTO applications (id, name, brand_color, webhook_url, allowed_origins, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		a.ID, a.Name, a.BrandColor, a.WebhookURL, origins, us(a.CreatedAt))
+	_, err = t.exec(ctx, `INSERT INTO applications (id, name, brand_color, theme, webhook_url, allowed_origins, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.Name, a.BrandColor, nullText(a.Theme), a.WebhookURL, origins, us(a.CreatedAt))
 	return err
 }
 
-const appCols = `id, name, brand_color, webhook_url, allowed_origins, created_at`
+func nullText(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return string(b)
+}
+
+const appCols = `id, name, brand_color, theme, webhook_url, allowed_origins, created_at`
 
 func scanApp(r scanner) (*storage.Application, error) {
 	var a storage.Application
 	var origins string
+	var theme sql.NullString
 	var created int64
-	if err := r.Scan(&a.ID, &a.Name, &a.BrandColor, &a.WebhookURL, &origins, &created); err != nil {
+	if err := r.Scan(&a.ID, &a.Name, &a.BrandColor, &theme, &a.WebhookURL, &origins, &created); err != nil {
 		return nil, found(err)
+	}
+	if theme.String != "" {
+		a.Theme = []byte(theme.String)
 	}
 	a.CreatedAt = ut(created)
 	if err := json.Unmarshal([]byte(origins), &a.AllowedOrigins); err != nil {
@@ -342,8 +353,8 @@ func (t *txn) UpdateApplication(ctx context.Context, a storage.Application) erro
 	if err != nil {
 		return err
 	}
-	n, err := t.exec(ctx, `UPDATE applications SET name = ?, brand_color = ?, webhook_url = ?, allowed_origins = ? WHERE id = ?`,
-		a.Name, a.BrandColor, a.WebhookURL, origins, a.ID)
+	n, err := t.exec(ctx, `UPDATE applications SET name = ?, brand_color = ?, theme = ?, webhook_url = ?, allowed_origins = ? WHERE id = ?`,
+		a.Name, a.BrandColor, nullText(a.Theme), a.WebhookURL, origins, a.ID)
 	if err == nil && n == 0 {
 		return storage.ErrNotFound
 	}

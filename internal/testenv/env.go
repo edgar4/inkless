@@ -106,7 +106,7 @@ func StartWith(ctx context.Context, dbURL string, keys *signer.Keys, tsa devpki.
 // Complete runs one single-signer request to completion and returns its
 // sealed PDF and evidence package.
 func (e *Env) Complete(ctx context.Context) (final, pkg []byte, err error) {
-	creds, err := e.Service.CreateApplication(ctx, service.ApplicationSettings{Name: "Synthetic App", AllowedOrigins: []string{"https://app.example.test"}})
+	creds, err := e.Service.CreateApplication(ctx, &service.ApplicationSettings{Name: "Synthetic App", AllowedOrigins: []string{"https://app.example.test"}})
 	if err != nil {
 		return nil, nil, fmt.Errorf("create application: %w", err)
 	}

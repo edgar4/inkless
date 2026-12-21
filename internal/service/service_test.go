@@ -103,7 +103,7 @@ func TestIdempotencyEnd(t *testing.T) {
 		released bool
 	}{{201, false}, {422, false}, {409, true}, {500, true}} {
 		s, _ := newService(t, &flakyMailer{})
-		creds, err := s.CreateApplication(context.Background(), service.ApplicationSettings{Name: "Synthetic"})
+		creds, err := s.CreateApplication(context.Background(), &service.ApplicationSettings{Name: "Synthetic"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -128,7 +128,7 @@ func TestIdempotencyEnd(t *testing.T) {
 func TestIdempotencyStaleKey(t *testing.T) {
 	s, _ := newService(t, &flakyMailer{})
 	ctx := context.Background()
-	creds, err := s.CreateApplication(ctx, service.ApplicationSettings{Name: "Synthetic"})
+	creds, err := s.CreateApplication(ctx, &service.ApplicationSettings{Name: "Synthetic"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestSendCodeRefundsFailedMail(t *testing.T) {
 	ctx := context.Background()
 	mailer := &flakyMailer{fail: true}
 	s, _ := newService(t, mailer)
-	creds, err := s.CreateApplication(ctx, service.ApplicationSettings{Name: "Synthetic", AllowedOrigins: []string{"https://app.example.test"}})
+	creds, err := s.CreateApplication(ctx, &service.ApplicationSettings{Name: "Synthetic", AllowedOrigins: []string{"https://app.example.test"}})
 	if err != nil {
 		t.Fatal(err)
 	}

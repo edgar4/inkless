@@ -475,7 +475,11 @@ func testApplications(t *testing.T, s storage.Store) {
 		if err != nil {
 			return err
 		}
+		if a.Theme != nil {
+			t.Errorf("new app theme: %q", a.Theme)
+		}
 		a.WebhookURL, a.AllowedOrigins = "https://hooks.example.test/x", []string{"https://a.example.test", "https://b.example.test"}
+		a.Theme = []byte(`{"text":"#111111"}`)
 		err = x.UpdateApplication(ctx, *a)
 		if err != nil {
 			return err
@@ -487,7 +491,7 @@ func testApplications(t *testing.T, s storage.Store) {
 			t.Errorf("update missing: %v", err)
 		}
 		all, err := x.Applications(ctx)
-		if err != nil || len(all) != 1 || len(all[0].AllowedOrigins) != 2 || all[0].WebhookURL == "" {
+		if err != nil || len(all) != 1 || len(all[0].AllowedOrigins) != 2 || all[0].WebhookURL == "" || string(all[0].Theme) != `{"text":"#111111"}` {
 			t.Errorf("%+v %v", all, err)
 		}
 		return nil
