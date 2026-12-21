@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/edgar4/inkless/client"
 	"github.com/edgar4/inkless/internal/service"
 )
 
@@ -64,8 +65,21 @@ func TestSigningGuidance(t *testing.T) {
 			check("one_try", "attempts_left")
 			c.Challenge = "passed"
 			c.Pages = 1
+			c.DocumentSHA256 = strings.Repeat("a", 64)
+			var review strings.Builder
+			if err := page.Execute(&review, view{Ceremony: c, T: tr}); err != nil {
+				t.Fatal(err)
+			}
+			_, details, found := strings.Cut(review.String(), "<details>\n      <summary>"+tr["document_details"]+"</summary>")
+			content, _, closed := strings.Cut(details, "</details>")
+			if !found || !closed || !strings.Contains(content, c.DocumentSHA256) {
+				t.Fatal("expected the fingerprint inside collapsed document details")
+			}
+			check("print", "print_fields")
 			check("one_page", "review_again")
 			c.AppReview = true
+			c.Fields = []client.SignatureField{{Page: 1}}
+			check("print_fields", "print")
 			check("review_again", "review_help")
 			c.Outcome = "declined"
 			check("done_declined", "done_signed")
