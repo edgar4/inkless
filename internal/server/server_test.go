@@ -77,6 +77,7 @@ func TestAcceptance(t *testing.T) {
 				{"ResponseHeaders", testResponseHeaders},
 				{"CeremonyPolicy", testCeremonyPolicy},
 				{"Invitation", testInvitation},
+				{"StartSigning", testStartSigning},
 			} {
 				t.Run(tc.name, tc.fn)
 			}
@@ -1126,4 +1127,62 @@ func waitInvite(t *testing.T, addr string) string {
 	}
 	t.Fatalf("no invitation for %s", addr)
 	return ""
+}
+
+func testStartSigning(t *testing.T) {
+	ctx := context.Background()
+	c, _ := newApp(t, "")
+	pdf := fixture.SyntheticPDF("Synthetic agreement", t.Name(), fmt.Sprint(seq.Add(1)))
+	in := client.CreateSigningRequest{Signers: []client.SignerInput{{Ref: "s1", Name: "Signer", Email: "start-signing@example.test"}}}
+	key := "contract-" + fmt.Sprint(seq.Add(1))
+	r, err := c.StartSigning(ctx, pdf, in, key)
+	if err != nil || r.State != client.StateIssued {
+		t.Fatalf("start: %+v %v", r, err)
+	}
+	again, err := c.StartSigning(ctx, pdf, in, key)
+	if err != nil || again.ID != r.ID {
+		t.Fatalf("a retry with the same key must return the same request: %+v %v", again, err)
+	}
+	link, err := session(c, r, "s1", origin+"/done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testenv.NewBrowser(env.URL)
+	if _, err = b.Ready(link, env.Mailer, "start-signing@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = b.Sign(); err != nil {
+		t.Fatal(err)
+	}
+	wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if done, werr := c.WaitForArtifacts(wctx, r.ID, 50*time.Millisecond); werr != nil || !done.ArtifactsReady {
+		t.Fatalf("wait: %+v %v", done, werr)
+	}
+	one, err := c.StartSigning(ctx, pdf, in, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := c.StartSigning(ctx, pdf, in, "")
+	if err != nil || two.ID == one.ID {
+		t.Fatalf("calls without a key must be independent: %v", err)
+	}
+	other, err := c.StartSigning(ctx, pdf, in, key+"-revoked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Revoke(ctx, other.ID, "synthetic", client.IdempotencyKey()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.WaitForArtifacts(wctx, other.ID, 50*time.Millisecond); !errors.Is(err, client.ErrRequestEnded) {
+		t.Fatalf("a revoked request must end the wait: %v", err)
+	}
+	_, err = c.CreateSession(ctx, r.ID, "s1", client.CreateSession{
+		Assertion: client.Assertion{Subject: "u", Email: "start-signing@example.test", Method: "password", AuthenticatedAt: time.Now()},
+		ReturnURL: "https://elsewhere.example.test/done",
+	}, client.IdempotencyKey())
+	var apiErr *client.Error
+	if !errors.As(err, &apiErr) || apiErr.Hint == "" {
+		t.Fatalf("common mistakes need a hint: %v", err)
+	}
 }

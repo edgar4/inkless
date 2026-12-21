@@ -163,17 +163,19 @@ This short example skips error handling. Check each error before using the resul
 
 ```go
 c := client.FromEnv()
-doc, err := c.UploadDocument(ctx, pdf, client.IdempotencyKey())
-r, err := c.CreateSigningRequest(ctx, client.CreateSigningRequest{
-	DocumentID: doc.ID, InviteByEmail: true,
-	Signers: []client.SignerInput{{Ref: "buyer", Name: "Synthetic Buyer", Email: "buyer@example.test"}},
-}, client.IdempotencyKey())
-r, err = c.Issue(ctx, r.ID, client.IdempotencyKey())
+r, err := c.StartSigning(ctx, pdf, client.CreateSigningRequest{
+	InviteByEmail: true,
+	Signers:       []client.SignerInput{{Ref: "buyer", Name: "Synthetic Buyer", Email: "buyer@example.test"}},
+}, "contract-1042-v1")
+r, err = c.WaitForArtifacts(ctx, r.ID, 0)
+final, err := c.Artifact(ctx, r.ID, "final.pdf")
 ```
+
+`StartSigning` uploads, creates and issues in one call. It derives a key for each step from the key you pass. Calling it again within 24 hours with the same key and the same inputs, for example after a crash, finishes the job without creating a second request. Use a key that names this signing operation, such as a contract ID with a version, and save it with your record. `WaitForArtifacts` polls until the files are ready and returns `client.ErrRequestEnded` if the request is declined, expires or is revoked. In a server, prefer webhooks to waiting.
 
 `client.FromEnv` reads `INKLESS_API_URL` and `INKLESS_API_KEY`, falling back to `.inkless/dev.env` and `http://127.0.0.1:8080`. In production, set both variables or use `client.New(url, key)`.
 
-If your app might restart during a request, save each key with its operation. Methods return `nil` on error. For API errors, inspect `Status`, `Code` and `Message` on `*client.Error`.
+If your app might restart during a request, save each key with its operation. Methods return `nil` on error, except `WaitForArtifacts`, which also returns the last request it read, if any. For API errors, inspect `Status`, `Code` and `Message` on `*client.Error`. For common mistakes, such as a missing idempotency key or a return URL on an unregistered origin, `Hint` suggests a fix. The HTTP API returns it as `error.hint`.
 
 <a id="cli"></a>
 
@@ -208,6 +210,7 @@ Check your current version before upgrading. The notes below cover changes in be
 - `inkless dev` starts a development server with an app and a sample document, and needs no configuration. The `api` and `apps` commands and `client.FromEnv` read its settings. See the [quick start](quickstart.md).
 - [`invite_by_email`](#email-signers-their-links) lets Inkless email signers their links. Signers now have `invited_at`, and requests have `invite_by_email`.
 - `routing` defaults to `parallel` and `expires_at` to 30 days from now. Requests that set them behave as before.
+- The Go client adds `StartSigning`, `WaitForArtifacts` and `FromEnv`. Errors for common mistakes include a `hint`.
 - Apps can [match your brand](#match-your-brand) with a logo, colors, font and corner radius. The start page now uses the app's look and the request's language.
 - The signing pages have a light header instead of a solid brand-colored bar. The footer no longer names Inkless in its first line. A "Secured by Inkless" line follows unless you set `-powered-by=false`.
 - `apps create` and color changes in `apps update` reject colors with too little contrast. Other updates to an existing app still work.

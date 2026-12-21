@@ -590,6 +590,7 @@ components:
               description: |
                 One of: `unauthorized`, `idempotency_key_required`, `idempotency_key_reused`, `idempotency_in_progress`, `invalid_request`, `body_too_large`, `unsupported_media_type`, `document_digest_mismatch`, `pdf_too_large`, `pdf_malformed`, `pdf_encrypted`, `pdf_signed`, `pdf_too_many_pages`, `pdf_unsupported`, `not_found`, `invalid_state`, `request_not_open`, `request_expired`, `signer_not_ready`, `signer_locked`, `too_many_sessions`, `assertion_email_mismatch`, `return_url_not_allowed`, `artifacts_not_ready`, `pdf_evidence_mismatch`, `verify_timeout`, `verify_busy`, `conflict`, `internal`.
             message: { type: string }
+            hint: { type: string, description: A suggested fix for common mistakes. Absent when there is none. }
     Document:
       type: object
       required: [id, sha256, size, pages]

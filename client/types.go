@@ -233,7 +233,14 @@ type Error struct {
 	// Code is a stable machine-readable code such as "invalid_state".
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Hint suggests a fix for common mistakes; empty when there is none.
+	Hint string `json:"hint,omitempty"`
 }
 
 // Error implements the error interface.
-func (e *Error) Error() string { return e.Code + ": " + e.Message }
+func (e *Error) Error() string {
+	if e.Hint != "" {
+		return e.Code + ": " + e.Message + " (" + e.Hint + ")"
+	}
+	return e.Code + ": " + e.Message
+}

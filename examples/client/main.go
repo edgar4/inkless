@@ -14,7 +14,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -39,26 +38,18 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	link := func(u string) { log.Printf("open this link to sign: %s", u) }
+	link := func(u string) { log.Printf("open this link to sign: %s", u) } //nolint:gosec // G706: a URL from the Inkless API
 	if err = run(context.Background(), client.FromEnv(), ln, "http://localhost:3000", pdf, link); err != nil {
 		log.Fatal(err)
 	}
 }
 
 func run(ctx context.Context, c *client.Client, ln net.Listener, origin string, pdf []byte, link func(string)) error {
-	doc, err := c.UploadDocument(ctx, pdf, client.IdempotencyKey())
-	if err != nil {
-		return fmt.Errorf("upload: %w", err)
-	}
-	req, err := c.CreateSigningRequest(ctx, client.CreateSigningRequest{
-		DocumentID: doc.ID,
-		Signers:    []client.SignerInput{{Ref: "tenant", Name: "Sam Sample", Email: "sam@example.test"}},
+	req, err := c.StartSigning(ctx, pdf, client.CreateSigningRequest{
+		Signers: []client.SignerInput{{Ref: "tenant", Name: "Sam Sample", Email: "sam@example.test"}},
 	}, client.IdempotencyKey())
 	if err != nil {
-		return fmt.Errorf("create request: %w", err)
-	}
-	if _, err = c.Issue(ctx, req.ID, client.IdempotencyKey()); err != nil {
-		return fmt.Errorf("issue: %w", err)
+		return fmt.Errorf("start signing: %w", err)
 	}
 	sess, err := c.CreateSession(ctx, req.ID, "tenant", client.CreateSession{
 		Assertion: client.Assertion{Subject: "user-1", Email: "sam@example.test", Method: "password", AuthenticatedAt: time.Now()},
@@ -78,37 +69,20 @@ func run(ctx context.Context, c *client.Client, ln net.Listener, origin string, 
 	go func() { _ = srv.Serve(ln) }()
 	defer func() { _ = srv.Close() }()
 	link(sess.URL)
-	return save(ctx, c, req.ID)
-}
-
-func save(ctx context.Context, c *client.Client, id string) error {
-	for {
-		r, err := c.GetSigningRequest(ctx, id)
-		if err != nil {
-			return fmt.Errorf("get request: %w", err)
-		}
-		switch {
-		case r.ArtifactsReady:
-			for _, name := range []string{"final.pdf", "evidence.zip"} {
-				b, aerr := c.Artifact(ctx, id, name)
-				if aerr != nil {
-					return fmt.Errorf("download %s: %w", name, aerr)
-				}
-				if werr := os.WriteFile(name, b, 0o600); werr != nil {
-					return fmt.Errorf("save %s: %w", name, werr)
-				}
-				log.Printf("saved %s", name)
-			}
-			return nil
-		case r.State == client.StateDeclined || r.State == client.StateExpired || r.State == client.StateRevoked:
-			return errors.New("the request ended without signatures: " + r.State)
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for signing: %w", ctx.Err())
-		case <-time.After(time.Second):
-		}
+	if _, err = c.WaitForArtifacts(ctx, req.ID, time.Second); err != nil {
+		return fmt.Errorf("wait for signing: %w", err)
 	}
+	for _, name := range []string{"final.pdf", "evidence.zip"} {
+		b, aerr := c.Artifact(ctx, req.ID, name)
+		if aerr != nil {
+			return fmt.Errorf("download %s: %w", name, aerr)
+		}
+		if werr := os.WriteFile(name, b, 0o600); werr != nil { //nolint:gosec // G703: name is one of two constants
+			return fmt.Errorf("save %s: %w", name, werr)
+		}
+		log.Printf("saved %s", name)
+	}
+	return nil
 }
 
 func webhookHandler(secrets []string) http.Handler {
