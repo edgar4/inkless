@@ -1,10 +1,14 @@
-# @inkless/client
+# inkless-client
 
 TypeScript client for [Inkless](https://github.com/edgar4/inkless), for Node.js 20 or later. It has no runtime dependencies. Types are generated from the OpenAPI description.
 
+```bash
+npm install inkless-client
+```
+
 ```ts
 import { readFile } from "node:fs/promises";
-import { Inkless } from "@inkless/client";
+import { Inkless } from "inkless-client";
 
 const inkless = Inkless.fromEnv(); // INKLESS_API_URL and INKLESS_API_KEY, or what `inkless dev` wrote
 
@@ -24,7 +28,7 @@ const pdf = await inkless.artifact(request.id, "final.pdf");
 Pass the raw body, before parsing:
 
 ```ts
-import { verifyWebhook } from "@inkless/client";
+import { verifyWebhook } from "inkless-client";
 
 const event = verifyWebhook([process.env.INKLESS_WEBHOOK_SECRET!], req.headers, rawBody);
 ```

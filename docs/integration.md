@@ -181,9 +181,15 @@ If your app might restart during a request, save each key with its operation. Me
 
 ## TypeScript client
 
-[`@inkless/client`](https://github.com/edgar4/inkless/tree/main/clients/typescript) works the same way in Node.js 20 or later. It has no runtime dependencies, and its types come from the OpenAPI description.
+[`inkless-client`](https://www.npmjs.com/package/inkless-client) works the same way in Node.js 20 or later. It has no runtime dependencies, and its types come from the OpenAPI description.
+
+```bash
+npm install inkless-client
+```
 
 ```ts
+import { Inkless } from "inkless-client";
+
 const inkless = Inkless.fromEnv();
 const r = await inkless.startSigning(pdf, { signers: [buyer], invite_by_email: true }, "contract-1042-v1");
 await inkless.waitForArtifacts(r.id);
