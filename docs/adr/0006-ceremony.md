@@ -1,17 +1,18 @@
-# ADR 0006: Server-rendered ceremony with the browser's PDF viewer
+# Why the signing page opens the full PDF
 
-Status: accepted, date 2026-11-28
+Decision 0006 · Accepted 2026-11-28
 
-## Decision
+Some browsers show only the first page in a preview. Others show nothing. Inkless uses the browser's PDF viewer and offers a link to open the full document in a separate tab. Adding PDF.js would bring another parser and a large script.
 
-- Ceremony pages are server-rendered HTML with an optional same-origin drawing pad. Signing works without JavaScript. Drawn strokes are stored in the signed event and printed next to that signer on the sealed summary. CSP `default-src 'none'`, same-origin scripts and styles only, `frame-ancestors 'none'`, `no-store`, `no-referrer`.
-- The document is shown in the browser's built-in PDF viewer, framed from `/c/document.pdf`, which serves the exact stored bytes. PDF.js would add a large script dependency and its own parser surface for no gain in what the signer sees.
-- The session link (`/s/{token}`) opens once and swaps itself for an HttpOnly, SameSite=Lax cookie scoped to `/c`, valid 30 minutes. URLs carry no document or personal data.
-- Every form posts a per-session nonce. It doubles as CSRF token and as the idempotency key for sign and decline, so a retried submit returns the first outcome.
-- The signing summary page and the seal are written in one incremental update, after the last signature, from the recorded events.
+## What happens in the default flow
 
-## Consequences
+1. The signer opens `/s/{token}`. Using the link once starts a 30-minute session with an HttpOnly, SameSite=Lax cookie scoped to `/c`. The URL contains no personal details or document data.
+2. The browser requests the stored bytes from `/c/document.pdf`. Opening the full file (`Sec-Fetch-Dest: document`) records `signer.viewed`.
+3. Each form sends a session-specific value to prevent forged submissions. Repeating a sign or decline submission returns the original result.
+4. After the last person signs, Inkless adds the summary and seal in one update. [Optional drawings](0012-printed-signatures.md) come from the recorded events.
 
-- Mobile browsers without an inline PDF viewer show a link instead; the "open in new tab" link covers them.
-- Browsers may render none or only the first page of a framed PDF, so the frame is a preview. Signing requires the full document opened in its own tab (`Sec-Fetch-Dest: document`), which records `signer.viewed`.
-- The application logo is not shown yet (name and colour are). A logo needs an upload path and image validation; deferred.
+The original email flow works without JavaScript when no drawing is required. [Assigned fields and app login](../integration.md) have different requirements.
+
+## What the page can load
+
+Inkless serves HTML with the app's name and color. We deferred logos because they need safe image uploads. The page uses `default-src 'none'`, allows scripts and styles only from the same origin and sets `frame-ancestors 'none'`, `no-store` and `no-referrer`.

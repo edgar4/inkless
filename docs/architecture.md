@@ -1,4 +1,4 @@
-# Architecture
+# How Inkless works
 
 ## How the parts fit together
 
@@ -17,9 +17,19 @@ flowchart TD
 
 Inkless stores signing records in SQLite, PostgreSQL or MySQL. It signs the files using OpenBao, Vault, AWS KMS or a local key file. A timestamp authority (TSA) confirms when the evidence existed. You can [check the finished files offline](verification.md) without contacting either service.
 
+<a id="request-lifecycle"></a>
+
+## Follow a signing request
+
+1. **Upload and issue.** `POST /v1/documents` checks and saves the PDF. `POST /v1/signing-requests` creates a draft. Calling `issue` fixes the document, signers and order. Inkless records each change and queues its webhook in one database transaction.
+2. **Open a session.** The app tells Inkless who logged in. Inkless gives that signer a single-use link. A cookie keeps the session in the browser that opened it.
+3. **Review and decide.** By default, the signer enters an email code and opens the full PDF. An app can also [confirm a login and review](integration.md#reuse-a-verified-login-and-review). The signer can decline or agree and sign. Inkless checks the request, deadline, signing order and document digest before saving the decision.
+4. **Prepare the files.** The last signature sets the request to `completed`. A background job seals the PDF and builds the ZIP outside the transaction. Inkless waits for both files before sending `request.completed`.
+5. **Notify the app.** Workers deliver events in order for each request. Up to eight deliveries can run at once. A slow receiver won't delay sealing or expiry. A failed sealing job waits before retrying so later jobs can continue.
+
 ## Packages
 
-Public packages are the supported API. Everything under `internal/` can change in any release.
+If you’re adding Inkless to an app, start with `client`. To check a package offline, start with `verify`. Public packages are supported. Anything under `internal/` can change in any release.
 
 | Package | Role |
 |---|---|
@@ -32,8 +42,8 @@ Public packages are the supported API. Everything under `internal/` can change i
 | `storage` | Storage interface, record types and the driver registry. |
 | `storage/sqlstore` | Shared `database/sql` implementation used by the built-in drivers. |
 | `storage/sqlite`, `storage/postgres`, `storage/mysql` | Drivers, each with embedded migrations. |
-| `storage/storagetest` | Conformance suite every driver must pass. |
-| `internal/service` | Requests, ceremony state machine, events, webhooks, sealing and background jobs. |
+| `storage/storagetest` | Shared tests every driver must pass. |
+| `internal/service` | Requests, signing steps, events, webhooks, sealing and background jobs. |
 | `internal/httpapi` | API v1 handlers, authentication, idempotency. |
 | `internal/ceremony` | Hosted signing pages. |
 | `internal/server` | Assembles the HTTP handler. |
@@ -55,36 +65,28 @@ Public packages are the supported API. Everything under `internal/` can change i
 - Dependencies point from the HTTP layer (`server`, `httpapi`, `ceremony`) to `service`, and from `service` to storage, crypto and mail. Nothing points back.
 - Production packages never import test support (`internal/fixture`, `internal/testenv`, `storage/storagetest`, `blob/blobtest`).
 
-`internal/arch` enforces these rules with an explicit allow-list of imports per package. A new package or dependency fails that test until the list is updated, which makes every change to the graph a reviewed decision.
+`internal/arch` enforces these rules with an explicit allow-list of imports per package. When you add a package or import, update that list so reviewers can see which dependencies changed.
 
-## Request lifecycle
+<a id="concurrency"></a>
 
-1. **Draft and issue.** `POST /v1/documents` stores the checked PDF. `POST /v1/signing-requests` creates a draft, and `issue` freezes it. Every state change appends an event to the request's hash chain and queues a webhook delivery, in the same transaction.
-2. **Session.** The application asserts who its user is. Inkless creates a single-use link bound to one signer.
-3. **Ceremony.** Opening the link binds the ceremony to that browser by cookie. The signer requests an emailed code, enters it, reviews the stored PDF, consents, and signs or declines. Every step rechecks request state, expiry, signing order and document digest in one transaction.
-4. **Completion.** When the last signer signs, the request is `completed`. A background job seals the PDF and builds the evidence package outside any transaction, then stores the artifacts. `request.completed` is delivered only after the artifacts exist.
-5. **Delivery.** Webhook jobs send each request's events in sequence order, with up to 8 deliveries at once, and retry with backoff.
+## When two updates arrive together
 
-Expiry, sealing and webhook delivery run as independent loops, so a slow receiver or a failing seal cannot delay the others. A request that fails to seal backs off and does not block later ones.
+Suppose a signer opens two tabs while the sender revokes the request. Inkless needs to decide which change gets saved, even when the requests reach different servers.
 
-## Concurrency
+- **Check the version.** Each request, session and challenge has a version. If it changed after Inkless read it, storage returns `storage.ErrConflict`. Inkless retries the whole transaction up to 10 times before returning HTTP 409.
+- **Reject duplicates.** The database requires unique IDs, event sequence numbers within a request and idempotency keys within an app.
+- **Reserve work.** A worker claims a webhook delivery by moving the next attempt two minutes ahead. Sealing jobs also get two minutes. If a worker crashes, another can take over when the reservation expires.
+- **Save one result.** A server avoids running the same sealing job twice at once. If two servers finish the same job, the database accepts only the first result.
 
-The service holds no locks in the database or in memory across requests. It relies on these mechanisms:
-
-- **Optimistic writes.** Requests, sessions and challenges carry a version. Updates are conditional on the version, and a lost race returns `storage.ErrConflict`. The service reruns the whole transaction, up to 10 times, before answering 409.
-- **Unique constraints.** Event sequence numbers, ids and idempotency keys are unique, so duplicates fail instead of overwriting.
-- **Leases.** Webhook workers claim a delivery by conditionally moving its next attempt time 2 minutes ahead, and the sealing job claims a request with a 2-minute seal lease. Any number of instances can run jobs. A crashed worker's lease simply expires.
-- **Idempotent sealing.** Artifacts are inserted only if none exist. An in-process guard avoids sealing the same request twice on one instance. Across instances, the duplicate result is discarded.
-
-SQLite allows one writer at a time, so a SQLite deployment is one instance.
+SQLite allows one writer at a time. Run one server per SQLite file.
 
 ## Errors and logging
 
-- Service errors carry an HTTP status and a stable code (`client.Error` on the wire).
-- Any other error becomes `500 internal` with no detail in the response, and is logged with the route and request id (`X-Request-Id`, echoed on every response).
-- Logs are structured JSON (`log/slog`). They contain ids and outcomes, never personal data, codes, secrets or document content.
+Handle known errors by HTTP status and stable code (`client.Error`). Unexpected errors return `500 internal`. Look for the response's `X-Request-Id` in the JSON logs (`log/slog`) to find the route and outcome.
+
+Production logs leave out personal details, secrets, email codes and document contents. In development the default mailer logs codes with masked addresses.
 
 ## Further reading
 
-- [Architecture decisions](https://github.com/edgar4/inkless/tree/main/docs/adr) record the decisions behind the format, keys, PAdES profile, storage and configuration.
-- [threat-model.md](threat-model.md) records what the design defends against.
+- [Design decisions](decisions.md) explain why Inkless works this way.
+- [What you can trust](threat-model.md) explains what verification can establish.

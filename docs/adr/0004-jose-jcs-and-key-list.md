@@ -1,19 +1,17 @@
-# ADR 0004: go-jose, gowebpki/jcs and a thumbprint-pinned key list
+# How a verifier knows which keys to trust
 
-Status: accepted, date 2026-11-28
+Decision 0004 · Accepted 2026-11-28
 
-## Decision
+A ZIP can carry its own key list. To know who signed that list, the verifier needs one value from a separate source. We chose the root key's RFC 7638 SHA-256 thumbprint in base64url because it's short enough to compare across channels and pass to the command line.
 
-- **JWS:** `github.com/go-jose/go-jose/v4`. `evidence.jws` is a detached compact ES256 JWS with `kid`. Keys are wrapped with `cryptosigner.Opaque`, so any `crypto.Signer` (a KMS key) works. Verification accepts ES256 only.
-- **Canonicalisation:** `github.com/gowebpki/jcs` (RFC 8785). `evidence.json`, `manifest.json` and the key-list payload are stored canonical. The verifier rejects non-canonical `evidence.json`.
-- **Key list:** a flattened JWS JSON document. Its payload is the canonical `inkless-keys/1` list, and its protected header carries the root public key (`jwk`). Verifiers pin the root's RFC 7638 SHA-256 thumbprint (base64url). That is the only trust input for evidence keys.
-- **Selection:** the verifier reads the list embedded in the package plus any lists the user supplies, requires each to verify and (when a root is pinned) to be signed by it, and uses the one with the latest `issued_at`. A newer list that marks a key compromised therefore overrides the list embedded at signing time.
+## How the files fit together
 
-## Why
+- `github.com/gowebpki/jcs` gives `evidence.json`, `manifest.json` and the key-list payload a consistent byte layout (RFC 8785). The verifier rejects evidence stored in a different layout.
+- `github.com/go-jose/go-jose/v4` writes `evidence.jws` as a detached compact signature. The `kid` field identifies the key. Inkless accepts only ES256. This library supports detached signatures and RFC 7638 without cgo. Its `cryptosigner.Opaque` adapter accepts any `crypto.Signer`.
+- The key list uses flattened JWS JSON. The protected header holds the root public key (`jwk`) and the payload contains the `inkless-keys/1` list.
 
-- go-jose is the maintained JOSE library in the Go ecosystem, supports detached payloads and RFC 7638, and has no cgo.
-- Pinning a thumbprint instead of shipping a root public key keeps the CLI flag short and makes it easy to compare across channels.
+## When a key changes
 
-## Follow-up
+Each list must verify against the trusted root when one is supplied. Inkless uses the latest `issued_at`. A newer list can flag a compromised key even if the package still has the old list.
 
-Root key handling, rotation and compromise marking are in [key-management.md](../key-management.md). Verifiers obtain newer lists from `/.well-known/inkless/keys.json` or `inkless keys trust` and pass them with `-keys`; the verifier never fetches them itself.
+Get updates from `/.well-known/inkless/keys.json` or `inkless keys trust` and pass them with `-keys`. The verifier stays offline. See [key management](../key-management.md).

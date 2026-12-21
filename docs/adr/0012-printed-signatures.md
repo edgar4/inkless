@@ -1,9 +1,15 @@
-# Optional handwritten marks on the signing summary
+# Why signers can draw a signature
 
-Accepted 2026-12-12
+Decision 0012 · Accepted 2026-12-12
 
-A signer may want their mark to appear on paper. The hosted signing page collects strokes at the same time as consent. A signer can clear the pad or complete the ceremony without JavaScript. Integrators cannot submit a drawing on a signer’s behalf through the public API.
+Some people want to see their signature when they print a document. The signing page lets them draw, clear the pad or leave it empty when a drawing is optional. The public API can't submit a drawing on their behalf.
 
-Inkless records bounded integer coordinates in the signed event and renders them as vector paths under the signer’s entry before sealing. This preserves the reviewed pages and avoids accepting uploaded image files or arbitrary PDF commands. Neither the consent requirement nor the attribution checks change. A drawing alone cannot establish identity.
+## What gets saved
 
-The new event field requires evidence format 2. Existing packages remain verifiable. Anyone with the final PDF can copy a mark, and anyone with the evidence package can reconstruct it. Apply the same access and retention controls to both files.
+When the signer agrees, Inkless saves a limited set of coordinates in the signed event. It draws those lines under the person's name on the summary before sealing the PDF. This keeps the original pages intact and avoids accepting image uploads or PDF instructions.
+
+The default flow still works without JavaScript. [Assigned signature fields](../integration.md#placing-signatures) came later and require drawing. The mark alone can't prove identity. The consent and verification checks still apply.
+
+## Who can see it
+
+Anyone with the PDF can copy a mark. Anyone with the ZIP can reconstruct it. Give both files the same access and retention rules. The added field requires evidence format 2. New verifiers can still check older packages.

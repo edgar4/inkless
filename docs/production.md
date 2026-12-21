@@ -1,26 +1,28 @@
-# Production setup
+# Set up a production server
 
-For operators. This page goes from nothing to a running production server and says where to get each prerequisite. [operations.md](operations.md) and [key-management.md](key-management.md) explain the choices behind each step.
+This guide takes you from choosing a signing key to checking your first signed PDF. The example runs Inkless, PostgreSQL and Caddy on one host. Caddy handles HTTPS.
+
+If you just want to try signing a document, [run the local demo](index.md#try-signing-a-lease). If your server already runs, see [settings and maintenance](operations.md).
 
 ## What you need
 
 | Item | Where it comes from | Cost |
 |---|---|---|
 | A domain and a host that runs Docker | Any provider | |
-| Signing key | [OpenBao or Vault, AWS KMS, or a key file](#1-signing-key) | Free (self-hosted OpenBao, file) or about 1 USD per KMS key per month plus requests |
+| Signing key | [OpenBao or Vault, AWS KMS, or a key file](#1-signing-key) | Self-host it or pay for a managed key and signing requests |
 | An offline machine for the root key | A laptop or HSM you control | |
-| Seal certificate | [Your own CA](#3-seal-certificate) or a commercial or EU qualified CA | Free (private) to a yearly fee |
-| Timestamp authority (TSA) | [A provider with https](#4-timestamp-authority) | Free for testing, contract for production |
+| Seal certificate | [Your own certificate authority (CA)](#3-seal-certificate) or a commercial or EU qualified CA | Free (private) to a yearly fee |
+| Timestamp authority (TSA) | [A provider with HTTPS](#4-timestamp-authority) | Free for testing, contract for production |
 | SMTP relay and DNS records | [A mail provider](#5-smtp-and-dns) | Usually per message |
 | PostgreSQL or MySQL (optional) | [Self-hosted or managed](#6-database-and-document-storage) | SQLite is enough for one instance |
 
-Install the `inkless` binary on your admin machine and the offline machine ([download a release](https://github.com/edgar4/inkless/releases)). The admin machine needs access to the signing key for `keys csr`. The root key stays on the offline machine.
+[Download Inkless](https://github.com/edgar4/inkless/releases) on your admin machine and a separate offline machine. The admin machine needs access to the service key. Keep the root key on the offline machine.
 
-No commercial service is required: OpenBao, a private CA, a public TSA such as DFN, your own SMTP server, and SQLite or PostgreSQL cover every item.
+You can host the key service, certificate authority, mail server and database yourself. For timestamps, check the provider's terms and availability before you rely on it.
 
 ## 1. Signing key
 
-One P-256 key seals PDFs and signs evidence ([ADR 0008](adr/0008-one-kms-key.md)). `INKLESS_SIGNING_KEY` names it by URL; pick one provider ([key-management.md](key-management.md#key-providers) has the details):
+Choose **one** option below. Inkless uses [one P-256 key](adr/0008-one-kms-key.md) to seal PDFs and sign evidence. Check that your [certificate issuer](key-management.md#seal-certificate) accepts your provider before creating the key.
 
 | Provider | `INKLESS_SIGNING_KEY` | Key can be copied off the host |
 |---|---|---|
@@ -28,7 +30,9 @@ One P-256 key seals PDFs and signs evidence ([ADR 0008](adr/0008-one-kms-key.md)
 | AWS KMS | `awskms:alias/inkless-2026-1` | No |
 | Key file | `file:/run/secrets/seal.key` | Yes |
 
-OpenBao (`vault` takes the same commands):
+### OpenBao or Vault
+
+For Vault, use `vault` in place of `bao`.
 
 ```bash
 bao secrets enable transit
@@ -42,15 +46,17 @@ bao token create -policy=inkless -period=24h -orphan
 
 `serve` reads the token from `VAULT_TOKEN`, or from `?token_file=PATH` written and renewed by an OpenBao agent. Add `&ca_file=PATH` if the server's certificate is from a private CA.
 
-AWS KMS:
+### AWS KMS
+
+Save the key identifier returned by AWS before creating the alias.
 
 ```bash
-aws kms create-key --key-spec ECC_NIST_P256 --key-usage SIGN_VERIFY \
-  --description "Inkless seal and evidence" --query KeyMetadata.Arn --output text
+KMS_KEY_ARN=$(aws kms create-key --key-spec ECC_NIST_P256 --key-usage SIGN_VERIFY \
+  --description "Inkless seal and evidence" --query KeyMetadata.Arn --output text)
 aws kms create-alias --alias-name alias/inkless-2026-1 --target-key-id "$KMS_KEY_ARN"
 ```
 
-Attach this policy to the identity that runs `serve` and to the admin identity:
+Replace the sample resource with the key ARN. Give this policy to the server and admin identities.
 
 ```json
 {
@@ -63,41 +69,41 @@ Attach this policy to the identity that runs `serve` and to the admin identity:
 }
 ```
 
-Credentials come from the AWS SDK default chain: `AWS_REGION`, `AWS_PROFILE`, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, or an instance or task role. Prefer a role on the server.
+The AWS SDK looks for credentials and region settings in `AWS_REGION`, `AWS_PROFILE`, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, or an instance or task role. Prefer a role on the server.
 
-Key file:
+### Key file
 
 ```bash
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out seal.key
 ```
 
-Anyone who can read the file, the host's backups or its secrets store can copy the key, and nothing logs its use. Back it up offline like the root key.
-
-Below, `KEY` is your `INKLESS_SIGNING_KEY`.
+Restrict who can read the file, backups and secrets store. Anyone who can read the key can copy it without leaving a signing log. Keep a backup offline.
 
 ## 2. Root key and key list
 
-On the admin machine, export the public key. A certificate request carries it, so this works for every provider:
+On the admin machine, set `KEY` to the URL from step 1. For a file, use its path on that machine. Create a certificate signing request (`seal.csr`) and extract the public key from it.
 
 ```bash
 inkless keys csr -key "$KEY" -cn "Example Signing Service" > seal.csr
 openssl req -in seal.csr -pubkey -noout -out service-2026-1.pem
 ```
 
-Carry `service-2026-1.pem` to the offline machine and run:
+Move only `service-2026-1.pem` to the offline machine. Create the root key there and sign the list of trusted keys.
 
 ```bash
 inkless keys root -out root.key        # prints the root thumbprint, published to verifiers as root.txt
 inkless keys add -root root.key -list keys.json -kid service-2026-1 -public service-2026-1.pem
 ```
 
-Back up `root.key` offline and never copy it elsewhere. Carry the signed `keys.json` back. On a machine with both the root key and access to the signing key, `keys add -key "$KEY"` does the same in one step.
+Keep `root.key` and its backup offline. Bring the signed list, `keys.json`, back to your admin machine.
 
 ## 3. Seal certificate
 
-Send `seal.csr` from step 2 to a CA. For trust in Adobe Acrobat or EU validators, use an AATL or EU qualified CA ([key-management.md](key-management.md#seal-certificate)): it returns the certificate chain and names its root, which is your `seal-ca.pem`. Build `chain.pem` leaf first.
+Send `seal.csr` to your certificate authority. Check [which readers will trust your seal](key-management.md#seal-certificate). Save the issuer's root as `seal-ca.pem`. Put your service certificate first in `chain.pem`, followed by any intermediate certificates.
 
-For a private CA, openssl is enough. Keep `seal-ca.key` offline like the root key:
+### If you run your own certificate authority
+
+Use OpenSSL on the offline machine. Keep `seal-ca.key` there along with the root key.
 
 ```bash
 openssl ecparam -name prime256v1 -genkey -noout -out seal-ca.key
@@ -117,11 +123,11 @@ cat seal.pem seal-ca.pem > chain.pem
 openssl verify -CAfile seal-ca.pem seal.pem
 ```
 
-Any CA must issue an ECDSA P-256 certificate with key usage digitalSignature or nonRepudiation. If it sets extended key usages, one must be documentSigning (`1.3.6.1.5.5.7.3.36`) or anyExtendedKeyUsage. Renew before `-days` runs out: `serve` needs a valid certificate, while old packages keep verifying at their timestamp.
+Any CA must issue an ECDSA P-256 certificate with key usage digitalSignature or nonRepudiation. If it sets extended key usages, one must be documentSigning (`1.3.6.1.5.5.7.3.36`) or anyExtendedKeyUsage. Renew before the certificate expires. The server needs a valid certificate today. Inkless checks older packages at the time they were signed.
 
 ## 4. Timestamp authority
 
-`INKLESS_TSA_URL` must be an https RFC 3161 endpoint. Endpoints that answered Inkless's TSA client over https on 2026-11-29:
+Set `INKLESS_TSA_URL` to an RFC 3161 service that accepts HTTPS. These examples responded to Inkless on 2026-11-29. Check availability and terms before using one.
 
 | URL | Root for `tsa-ca.pem` | Use |
 |---|---|---|
@@ -129,9 +135,9 @@ Any CA must issue an ECDSA P-256 certificate with key usage digitalSignature or 
 | `https://zeitstempel.dfn.de` | DFN-Verein Community Root CA 2022 | German research network; check its terms |
 | `https://freetsa.org/tsr` | Self-signed `www.freetsa.org` | Testing only |
 
-`timestamp.digicert.com`, `timestamp.globalsign.com` and `timestamp.identrust.com` answer over http only, which production refuses. For production, contract a provider with an availability commitment; in the EU, an EU qualified time-stamp service ([key-management.md](key-management.md#timestamp-authority)).
+Production rejects HTTP-only endpoints. If delays matter, choose a [provider with an availability commitment](key-management.md#timestamp-authority).
 
-To find the root to publish, request a token and list its certificates. The last issuer is the root:
+Request a sample timestamp and inspect its certificates. Use the issuer details to identify the root certificate with your provider.
 
 ```bash
 echo probe > probe.txt
@@ -141,7 +147,7 @@ openssl ts -reply -in r.tsr -token_out -out token.der
 openssl pkcs7 -inform DER -in token.der -print_certs -noout
 ```
 
-Download that root from the provider, or export it from your OS trust store, as `tsa-ca.pem`, and check it:
+Get the root directly from your provider or export it from your system trust store. Save it as `tsa-ca.pem` and verify the sample response.
 
 ```bash
 openssl ts -verify -in r.tsr -queryfile q.tsq -CAfile tsa-ca.pem
@@ -149,7 +155,7 @@ openssl ts -verify -in r.tsr -queryfile q.tsq -CAfile tsa-ca.pem
 
 ## 5. SMTP and DNS
 
-Use any provider with SMTP over STARTTLS (port 587) or implicit TLS (465), such as Amazon SES, Postmark, Mailgun or SendGrid. With Amazon SES:
+Use any provider with SMTP over STARTTLS (port 587) or implicit TLS (465), such as Amazon SES, Postmark, Mailgun or SendGrid. For Amazon SES, follow these steps.
 
 1. Verify the sending domain in SES and add the three DKIM CNAME records it shows.
 2. Request production access. In the SES sandbox, mail reaches only verified addresses.
@@ -159,7 +165,7 @@ Use any provider with SMTP over STARTTLS (port 587) or implicit TLS (465), such 
 INKLESS_SMTP_URL="smtp://$SMTP_USER:$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$SMTP_PASSWORD")@email-smtp.eu-central-1.amazonaws.com:587?from=sign@example.test"
 ```
 
-URL-encode the password, as above, and the user if it has special characters: SES passwords contain `+` and `/`. Without `from=`, mail comes from `inkless@<public host>`. Signers cannot finish without their code, so keep the from domain deliverable:
+SES passwords can contain `+` and `/`. The example encodes them for use in a URL. Encode the username too if it contains special characters. Without `from=`, mail comes from `inkless@<public host>`. To help codes reach the inbox, check these DNS records.
 
 - **SPF**: a TXT record on the from domain (or the provider's custom MAIL FROM domain) including the provider, for example `v=spf1 include:amazonses.com ~all`.
 - **DKIM**: the records the provider gives you.
@@ -167,9 +173,9 @@ URL-encode the password, as above, and the user if it has special characters: SE
 
 ## 6. Database and document storage
 
-SQLite and documents on local disk are the defaults and suit a single instance. For several instances, use PostgreSQL or MySQL and S3. Migrations run on start under a lock, so the user needs rights to create tables in its database.
+For one server, you can keep the defaults of SQLite and local files. For several servers, use PostgreSQL or MySQL with S3. Inkless updates the database on startup, so give its database user permission to create tables. Replace the sample passwords below before running the commands.
 
-PostgreSQL:
+### PostgreSQL
 
 ```sql
 CREATE ROLE inkless LOGIN PASSWORD 'change-me';
@@ -178,7 +184,7 @@ CREATE DATABASE inkless OWNER inkless;
 
 `INKLESS_DATABASE_URL=postgres://inkless:PASSWORD@db.example.test:5432/inkless?sslmode=verify-full`
 
-MySQL:
+### MySQL
 
 ```sql
 CREATE DATABASE inkless;
@@ -188,7 +194,9 @@ GRANT ALL ON inkless.* TO 'inkless'@'%';
 
 `INKLESS_DATABASE_URL=mysql://inkless:PASSWORD@db.example.test:3306/inkless`
 
-S3 (`INKLESS_BLOB_URL=s3://bucket/prefix?region=eu-central-1`) needs this policy. Without `s3:ListBucket`, S3 answers 403 instead of 404 for a missing object. `s3:DeleteObject` is needed only by `inkless blobs gc`:
+### S3
+
+Set `INKLESS_BLOB_URL`, for example `s3://bucket/prefix?region=eu-central-1`. Adapt the policy below to your bucket. Without `s3:ListBucket`, S3 answers 403 instead of 404 for a missing object. Only `inkless blobs gc` needs `s3:DeleteObject`.
 
 ```json
 {
@@ -204,14 +212,16 @@ Back up the database and the blob store together ([operations.md](operations.md#
 
 ## 7. Run
 
-A single host with Caddy for TLS and PostgreSQL. Point the domain's DNS at the host and open ports 80 and 443. Put the public files from steps 2 to 4 (`keys.json`, `chain.pem`, `seal-ca.pem`, `tsa-ca.pem`) in `keys/`, world-readable: the container runs as UID 65532.
+Point the domain at the host and open ports 80 and 443. Put `keys.json`, `chain.pem`, `seal-ca.pem` and `tsa-ca.pem` in `keys/`. These are public files. Make them readable by container user 65532. Keep private keys out of that folder.
 
-`compose.yaml`:
+### Create `compose.yaml`
+
+This example uses PostgreSQL. If you already have a database, adjust the connection settings and service dependencies.
 
 ```yaml
 services:
   inkless:
-    image: ghcr.io/edgar4/inkless:v0.2.0
+    image: ghcr.io/edgar4/inkless:v0.4.0
     restart: unless-stopped
     read_only: true
     tmpfs: [/tmp]
@@ -266,7 +276,9 @@ volumes:
   caddy:
 ```
 
-`Caddyfile`. Caddy gets the TLS certificate itself and replaces `X-Forwarded-For` with the client address:
+### Create `Caddyfile`
+
+Caddy obtains the HTTPS certificate and supplies the client address in `X-Forwarded-For`.
 
 ```
 {$DOMAIN} {
@@ -274,7 +286,9 @@ volumes:
 }
 ```
 
-`.env`, readable only by the operator. `VAULT_TOKEN` is for a `transit://` key. The AWS variables are for an `awskms:` key or S3; leave the access keys empty on a host with an instance role, and all three empty without AWS:
+### Create `.env`
+
+Only the operator should be able to read this file. Set `VAULT_TOKEN` for Transit. Use the AWS settings for AWS KMS or S3. With an instance role, leave the access keys empty. Without AWS, leave all three AWS values empty.
 
 ```bash
 DOMAIN=sign.example.test
@@ -290,7 +304,9 @@ AWS_SECRET_ACCESS_KEY=
 
 For a key file, set `INKLESS_SIGNING_KEY=file:/run/secrets/seal.key`, add `- ./seal.key:/run/secrets/seal.key:ro` under the `inkless` volumes, and make the file readable by the container user only: `sudo chown 65532 seal.key && sudo chmod 400 seal.key`.
 
-Publish the keys, create an application, start, and export the trust data:
+### Start Inkless
+
+Replace the sample app addresses. Save the API key and webhook secret as soon as `apps create` prints them. You only see them once.
 
 ```bash
 docker compose run --rm inkless keys publish -list /keys/keys.json -chain /keys/chain.pem \
@@ -301,19 +317,19 @@ docker compose up -d
 mkdir trust && docker compose run --rm --user "$(id -u):$(id -g)" -v "$PWD/trust:/trust" inkless keys trust -out /trust
 ```
 
-`apps create` prints the API key and webhook secret once. `serve` refuses to start, with the reason in `docker compose logs inkless`, if a variable is missing, the URLs are not https, or the published certificate or key list does not match the signing key. Publish `trust/root.txt` through a channel you control, separately from the service, and give verifiers `trust/` ([verification.md](verification.md)).
+If Inkless won't start, read `docker compose logs inkless`. Check for missing settings, HTTP URLs where HTTPS is required, and a certificate or key list that doesn't match the signing key.
 
-Pin the image by digest and check its signature before upgrading ([operations.md](operations.md#docker)).
+Give [verifiers](verification.md) the `trust/` folder. Share `trust/root.txt` separately through a channel you control so people can confirm its value. Before upgrades, [verify the image signature](operations.md#docker) and pin the image by digest.
 
 ## Checklist
 
-1. Signing key created in OpenBao, Vault or AWS KMS with access for the server and admin, or as a file.
-2. `keys csr` and the public key exported; `keys root` on the offline machine; root key backed up; `keys add`.
-3. Certificate issued for `seal.csr`; `chain.pem` and `seal-ca.pem` built.
-4. TSA chosen; `tsa-ca.pem` checked with `openssl ts -verify`.
-5. SMTP credentials; SPF, DKIM and DMARC published; out of any sandbox.
-6. Database and, if used, S3 bucket and policy.
-7. DNS points at the host; `compose.yaml`, `Caddyfile`, `.env` and `keys/` in place.
-8. `keys publish`, `apps create`, `docker compose up -d`, `https://<domain>/healthz` returns `ok`.
-9. `keys trust` exported and `root.txt` published elsewhere.
-10. A test request signed end to end, and both artifacts pass `inkless verify` with the published trust data.
+1. Can the server and admin use the selected service key?
+2. Did you back up the offline root and sign the list with the service's public key?
+3. Does `chain.pem` start with the certificate for `seal.csr`? Did you save `seal-ca.pem`?
+4. Does `openssl ts -verify` succeed with `tsa-ca.pem`?
+5. Can the mail relay reach real recipients? Check SPF, DKIM, DMARC and sandbox restrictions.
+6. Can Inkless create database tables and access the document store?
+7. Do DNS, `compose.yaml`, `Caddyfile`, `.env` and `keys/` point to the right host and files?
+8. After `keys publish`, `apps create` and `docker compose up -d`, does `https://<domain>/healthz` return `ok`?
+9. Can verifiers get the trust files and confirm `root.txt` independently?
+10. Sign a test request. [Check the ZIP and the PDF](verification.md) with the published files. Expect some checks to be `indeterminate` with the PDF alone.

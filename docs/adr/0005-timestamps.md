@@ -1,14 +1,15 @@
-# ADR 0005: RFC 3161 with digitorus/timestamp
+# How Inkless checks a timestamp
 
-Status: accepted, date 2026-11-28
+Decision 0005 · Accepted 2026-11-28
 
-## Decision
+Inkless needs to know that a timestamp belongs to the exact signature it sent. We chose `github.com/digitorus/timestamp`, an RFC 3161 library already used by pdfsign.
 
-- Use `github.com/digitorus/timestamp` for requests, responses and token parsing. The same library is already a pdfsign dependency.
-- `internal/tsa` is a small client. It requests certificates in the token, sends a random nonce, and checks the imprint and nonce of the response before accepting it.
-- The verifier requires the TSA certificate in the token, checks the token signature, the imprint (SHA-256/384/512), and the chain to configured TSA anchors at `genTime`, with the `timeStamping` EKU.
-- Tests and fixtures use an in-process TSA (`devpki.TSAHandler`) so nothing leaves the machine.
+1. `internal/tsa` requests a token with certificates and sends a random value called a nonce.
+2. It checks that both the nonce and the signature digest match the request.
+3. The verifier checks the token signature, the digest (SHA-256, SHA-384 or SHA-512) and the certificate in the token. At `genTime` the certificate must lead to a trusted timestamp authority and allow `timeStamping`.
 
-## Open
+Tests use `devpki.TSAHandler` on the same machine.
 
-The production TSA is not chosen. Criteria: published policy, availability SLA, certificate chain verifiers can obtain, and ideally an EU qualified TSA. Use two TSAs if availability requires it. Production deployments configure their TSA with `INKLESS_TSA_URL` ([operations.md](../operations.md)); the operator chooses it against these criteria.
+## Choosing a provider
+
+Operators set `INKLESS_TSA_URL`. Look for published terms, a commitment to availability and a certificate chain you can give to verifiers. Consider whether you need an EU qualified provider or a backup service. See [timestamp setup](../key-management.md#timestamp-authority).

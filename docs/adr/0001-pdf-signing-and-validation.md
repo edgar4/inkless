@@ -1,25 +1,21 @@
-# ADR 0001: PDF signing with digitorus/pdfsign, own seal validation
+# How Inkless signs a PDF and checks the result
 
-Status: accepted, date 2026-11-28
+Decision 0001 · Accepted 2026-11-28
 
-## Decision
+We wanted the finished file to start with every byte the signer saw. The `sign.SignWithData` function in `github.com/digitorus/pdfsign` lets us append the summary and seal in one update. It accepts a Go `crypto.Signer`, so the private key can stay with a key provider.
 
-- **Signing:** `github.com/digitorus/pdfsign` `v1.0.0-rc1`, low-level `sign.SignWithData`. It appends a single incremental update (so `final.pdf` starts with the original bytes), writes a CMS signature with the ESS signing-certificate-v2 attribute, embeds an RFC 3161 signature timestamp, and accepts any `crypto.Signer`, so a KMS key can be plugged in later.
-- **Validation:** Inkless's own seal check in `verify/`, built on `digitorus/pdf` (parsing), `digitorus/pkcs7` (CMS), `digitorus/timestamp` (RFC 3161) and `crypto/x509` (chains). No hand-written cryptography.
-- The seal tests (`internal/seal/seal_test.go`) cross-check every seal with pdfsign's verifier, and with qpdf and poppler's `pdfsig` when `INKLESS_EXTERNAL_VALIDATORS=1`.
+## Why Inkless checks the seal separately
 
-## Why not pdfsign's verifier as the verifier
+The verifier we evaluated could trust a different certificate in the same signature, used one set of roots for both the seal and the timestamp, and could miss bytes added after signing.
 
-- It marks the issuer trusted when *any* certificate embedded in the CMS chains to a root, not specifically the signer's.
-- It uses one root pool for both seal and TSA certificates; Inkless keeps them separate.
-- It does not require the signed byte range to reach the end of the file. Inkless reports appended bytes as an integrity failure.
+Inkless checks the signer's own certificate, keeps the two sets of trusted roots separate and checks coverage to the end of the file. The original implementation used `digitorus/pdf`, `digitorus/pkcs7`, `digitorus/timestamp` and `crypto/x509`. Today the verifier locates signatures directly by byte range. Upload checks still use `digitorus/pdf` for page counts and encryption. We didn't need pdfcpu.
 
 ## Version pin
 
-Inkless first pinned `v1.0.0-rc1`, because later versions and the current `digitorus/pkcs7` require Go 1.27 and the first integrator was on Go 1.26. After v0.1.0-rc.3 it moved to Go 1.27 and `v1.0.0`. That version deprecates `sign.SignWithData` in favour of a builder API, but the builder has no pre-sign hook, which Inkless needs to add the summary page and enlarge the signature slot. Inkless keeps `sign.SignWithData` until the builder offers one.
+Our first integration used Go 1.26, so we started with `v1.0.0-rc1`. After Inkless v0.1.0-rc.3, we moved to Go 1.27 and pdfsign `v1.0.0` to meet the library and pkcs7 requirements.
 
-## Consequences and gaps
+The new library recommends its builder API. We kept `sign.SignWithData` because it lets us add the summary and enlarge the signature slot before signing. [Decision 0007](0007-strict-pades.md) explains how Inkless adjusts the signature to meet the PDF standard.
 
-- pdfsign writes `/SubFilter /adbe.pkcs7.detached` and a `signing-time` signed attribute, which PAdES baseline (ETSI EN 319 142-1) forbids. Inkless replaces that CMS after pdfsign lays out the file; see ADR 0007.
-- It is a release candidate from a small maintainer team. Each upgrade must pass the seal tests and the committed fixture.
-- pdfcpu was not adopted for signing. It was not needed for upload inspection either: page count and encryption detection use `github.com/digitorus/pdf`, the reader pdfsign builds on (`internal/pdf`).
+## How we check upgrades
+
+Run the seal tests and verify the saved sample package with each upgrade. `internal/seal/seal_test.go` compares the results with pdfsign's verifier. Set `INKLESS_EXTERNAL_VALIDATORS=1` to include qpdf and Poppler's `pdfsig`.

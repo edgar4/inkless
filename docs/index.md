@@ -2,6 +2,17 @@
 
 Let people sign PDFs from your app and keep the files on your own server. Anyone with the right verification files can check a signed document later, even if your server is offline.
 
+## Where to start
+
+| I want to… | Start here |
+| --- | --- |
+| See a signed lease | [Run the example below](#try-signing-a-lease) |
+| Add signing to my app | [Create a signing request](integration.md) |
+| Set up a server | [Choose a key and set up HTTPS](production.md) |
+| Check a file someone sent me | [Verify a PDF or ZIP](verification.md) |
+| Update an existing installation | [Read the upgrade notes](integration.md#contract-changes) |
+| Understand the code | [Follow a request](architecture.md) or [browse design decisions](decisions.md) |
+
 ## Try signing a lease
 
 With Git and Go 1.27 or later, run this example in a terminal. It uses sample data and starts its own temporary server.
@@ -18,15 +29,8 @@ Open `tmp/demo/final.pdf` and scroll to the last page. The signing summary shows
 
 ## How signing works in your app
 
-Your app sends Inkless a PDF and the names and email addresses of the people who need to sign. Each person follows a link, enters an email code, opens the full document and chooses whether to sign.
+Your app sends Inkless a PDF and the names and email addresses of the people who need to sign. By default, each person follows a link, enters an email code, opens the full document and chooses whether to sign.
 
 Once everyone signs, Inkless seals the PDF and gets a timestamp. Your app receives a notification and can download both files.
 
 [See the signing flow diagram](architecture.md#how-the-parts-fit-together)
-
-## What would you like to do?
-
-- [Connect your app](integration.md) to create signing links and receive updates.
-- [Choose where signatures appear](integration.md#placing-signatures) on the PDF.
-- [Set up a production server](production.md) with your own keys, email and storage.
-- [Check a signed document](verification.md) and understand the result.

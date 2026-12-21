@@ -37,18 +37,19 @@ nav:
       - Go client: https://pkg.go.dev/github.com/edgar4/inkless/client
   - Run your server:
       - Set up for production: production.md
-      - Configure and maintain: operations.md
+      - Settings and maintenance: operations.md
       - Manage signing keys: key-management.md
   - Check a document:
       - Verify files offline: verification.md
       - Inside the evidence package: evidence-format.md
       - What you can trust: threat-model.md
   - Understand the code:
-      - Architecture and signing flow: architecture.md
+      - How Inkless works: architecture.md
       - Design decisions:
+          - Browse by topic: decisions.md
           - PDF signing: adr/0001-pdf-signing-and-validation.md
           - PDF standards: adr/0002-pades-level.md
-          - Key types: adr/0003-key-types.md
+          - Original key choices: adr/0003-key-types.md
           - Signed key lists: adr/0004-jose-jcs-and-key-list.md
           - Timestamps: adr/0005-timestamps.md
           - Signing in the browser: adr/0006-ceremony.md
@@ -58,3 +59,6 @@ nav:
           - Configuration: adr/0010-configuration.md
           - Key providers: adr/0011-key-providers.md
           - Handwritten signatures: adr/0012-printed-signatures.md
+  - Help with Inkless:
+      - Contribute: https://github.com/edgar4/inkless/blob/main/CONTRIBUTING.md
+      - Report a security issue: https://github.com/edgar4/inkless/blob/main/SECURITY.md

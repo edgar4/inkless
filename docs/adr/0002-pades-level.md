@@ -1,13 +1,11 @@
-# ADR 0002: Target PAdES B-T, LT later
+# Why the PDF and evidence have separate timestamps
 
-Status: accepted, date 2026-11-28
+Decision 0002 · Accepted 2026-11-28
 
-## Decision
+For v0.1 we chose PAdES baseline B-T. The seal covers the PDF with a CMS signature, an ESS signing-certificate-v2 attribute and an RFC 3161 timestamp. The signing record has its own timestamp (`evidence.tsr`), so you can check when it existed independently of the PDF.
 
-Target PAdES baseline **B-T** for v0.1: a CMS signature over the whole file with ESS signing-certificate-v2 and an RFC 3161 signature timestamp. Evidence gets its own timestamp (`evidence.tsr`), so evidence time does not depend on the PDF's.
+## What this leaves out
 
-**B-LT** (embedding OCSP/CRL data in a DSS) is deferred. It depends on the seal certificate's issuer offering revocation services, and that issuer is not chosen yet (see ADR 0003). **B-LTA** is not supported by the library.
+B-LT would include records showing whether the certificate had been revoked (OCSP or CRL data in a DSS). We deferred that work because the certificate issuer had yet to be chosen. The library didn't support B-LTA.
 
-## Former gap
-
-The first seal implementation used `/SubFilter /adbe.pkcs7.detached` and a `signing-time` attribute. Resolved in [ADR 0007](0007-strict-pades.md).
+Our first seal used `/SubFilter /adbe.pkcs7.detached` and included `signing-time`. [Decision 0007](0007-strict-pades.md) describes the fix.
