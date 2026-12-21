@@ -69,7 +69,7 @@ func checkPackage(files map[string][]byte, ev *evidence.Evidence) Check {
 	if len(problems) > 0 {
 		return check(CheckPackage, Failed, "%s", strings.Join(problems, "; "))
 	}
-	return check(CheckPackage, Passed, "manifest digests match for %d files", len(m.Files))
+	return check(CheckPackage, Passed, "All %d files match the fingerprints in the manifest.", len(m.Files))
 }
 
 func checkTimestamp(files map[string][]byte, opts *Options) (Check, *time.Time) {
@@ -78,7 +78,7 @@ func checkTimestamp(files map[string][]byte, opts *Options) (Check, *time.Time) 
 		return check(CheckTimestamp, Failed, "%s missing", evidence.FileTimestamp), nil
 	}
 	st, t, why := checkToken(tsr, files[evidence.FileJWS], opts.TSARoots)
-	c := check(CheckTimestamp, st, "token over SHA-256(%s): %s", evidence.FileJWS, why)
+	c := check(CheckTimestamp, st, "File checked: %s. %s", evidence.FileJWS, why)
 	if st != Passed {
 		return c, nil
 	}
@@ -98,7 +98,7 @@ func checkEvidence(files map[string][]byte, ev *evidence.Evidence, evErr error, 
 		return fail("%s is not RFC 8785 canonical JSON", evidence.FileEvidence)
 	}
 	if err := evidence.CheckChain(raw); err != nil {
-		return fail("event hash chain broken: %v", err)
+		return fail("The recorded events no longer link together. %v", err)
 	}
 	jwsRaw, ok := files[evidence.FileJWS]
 	if !ok {
@@ -115,30 +115,30 @@ func checkEvidence(files map[string][]byte, ev *evidence.Evidence, evErr error, 
 	trusted := keys.trusted
 	key := keys.list.Find(kid)
 	if key == nil {
-		return fail("kid %q is not in the key list", kid)
+		return fail("The key list does not include key %q.", kid)
 	}
 	if key.Alg != string(jose.ES256) {
-		return fail("kid %q has algorithm %q, want ES256", kid, key.Alg)
+		return fail("Key %q uses %q. Inkless requires ES256.", kid, key.Alg)
 	}
 	if _, err := obj.Verify(&key.PublicKey); err != nil {
-		return fail("JWS does not verify under kid %q", kid)
+		return fail("The signing record failed its signature check with key %q.", kid)
 	}
 	if !trusted {
-		return check(CheckEvidence, Indeterminate, "hash chain intact; JWS valid under kid %q, but no key-list root is pinned", kid)
+		return check(CheckEvidence, Indeterminate, "The events link together and the signature matches key %q. Supply a trusted root key to verify the key list.", kid)
 	}
 	switch {
 	case tsTime != nil:
 		if err := key.ValidAt(*tsTime); err != nil {
 			return fail("at timestamp %s: %v", fmtTime(*tsTime), err)
 		}
-		return check(CheckEvidence, Passed, "hash chain intact (%d events); JWS valid under kid %q at timestamp %s", len(ev.Events), kid, fmtTime(*tsTime))
+		return check(CheckEvidence, Passed, "All %d events link together. The signature matches key %q at the trusted timestamp of %s.", len(ev.Events), kid, fmtTime(*tsTime))
 	case key.CompromisedAt != nil:
-		return check(CheckEvidence, Indeterminate, "JWS valid under kid %q, but the key is marked compromised and no trusted timestamp shows the evidence predates it", kid)
+		return check(CheckEvidence, Indeterminate, "The signature matches key %q, but the key was compromised. No trusted timestamp shows whether the record came first.", kid)
 	default:
 		if err := key.ValidAt(ev.CreatedAt); err != nil {
 			return fail("at created_at %s: %v", fmtTime(ev.CreatedAt), err)
 		}
-		return check(CheckEvidence, Passed, "hash chain intact (%d events); JWS valid under kid %q at created_at %s (no trusted timestamp)", len(ev.Events), kid, fmtTime(ev.CreatedAt))
+		return check(CheckEvidence, Passed, "All %d events link together. The signature matches key %q at the stated creation time of %s. No trusted timestamp confirms that time.", len(ev.Events), kid, fmtTime(ev.CreatedAt))
 	}
 }
 
@@ -184,7 +184,7 @@ func selectKeyList(embedded []byte, opts *Options) keyList {
 
 func checkDocument(files map[string][]byte, ev *evidence.Evidence) Check {
 	if ev == nil {
-		return check(CheckDocument, Indeterminate, "evidence unreadable, so D0 and D1 are unknown")
+		return check(CheckDocument, Indeterminate, "Inkless could not read the signing record to check the two PDFs.")
 	}
 	orig, okO := files[evidence.FileOriginal]
 	final, okF := files[evidence.FileFinal]
@@ -194,26 +194,26 @@ func checkDocument(files map[string][]byte, ev *evidence.Evidence) Check {
 	d := ev.Document
 	var problems []string
 	if evidence.SHA256Hex(orig) != d.SHA256 || int64(len(orig)) != d.Size {
-		problems = append(problems, "SHA-256(original.pdf) does not equal D0")
+		problems = append(problems, "original.pdf does not match the signing record")
 	}
 	if d.OriginalRevisionLength != int64(len(orig)) || !bytes.HasPrefix(final, orig) {
-		problems = append(problems, "final.pdf does not start with the original bytes")
+		problems = append(problems, "final.pdf does not start with an exact copy of original.pdf")
 	}
 	if evidence.SHA256Hex(final) != d.FinalSHA256 || int64(len(final)) != d.FinalSize {
-		problems = append(problems, "SHA-256(final.pdf) does not equal D1")
+		problems = append(problems, "final.pdf does not match the signing record")
 	}
 	if len(problems) > 0 {
 		return check(CheckDocument, Failed, "%s", strings.Join(problems, "; "))
 	}
-	return check(CheckDocument, Passed, "original matches D0, final extends it and matches D1")
+	return check(CheckDocument, Passed, "The signed PDF starts with an exact copy of the original. Both PDFs match the signing record.")
 }
 
 func checkAttribution(ev *evidence.Evidence) Check {
 	if ev == nil {
-		return check(CheckAttribution, Indeterminate, "evidence unreadable")
+		return check(CheckAttribution, Indeterminate, "Inkless could not read the signing record.")
 	}
 	if len(ev.Signers) == 0 {
-		return check(CheckAttribution, Failed, "evidence lists no signers")
+		return check(CheckAttribution, Failed, "The signing record lists no signers.")
 	}
 	var problems, details []string
 	for _, s := range ev.Signers {
@@ -234,13 +234,13 @@ func checkAttribution(ev *evidence.Evidence) Check {
 		}
 		var miss []string
 		if d.DocumentSHA256 != ev.Document.SHA256 {
-			miss = append(miss, "not bound to D0")
+			miss = append(miss, "the signing record does not match the original PDF")
 		}
 		if !d.Consent.Accepted || d.Consent.Version != ev.Consent.Version {
 			miss = append(miss, "no consent to version "+ev.Consent.Version)
 		}
 		if d.Challenge.Result != evidence.ChallengePassed {
-			miss = append(miss, "no passed challenge")
+			miss = append(miss, "no record of a successful verification")
 		}
 		if len(miss) > 0 {
 			problems = append(problems, fmt.Sprintf("signer %q: %s", s.Ref, strings.Join(miss, ", ")))
@@ -251,14 +251,21 @@ func checkAttribution(ev *evidence.Evidence) Check {
 			Subject string `json:"subject"`
 		}
 		_ = json.Unmarshal(d.Assertion, &a)
-		details = append(details, fmt.Sprintf("%s (%s <%s>): event %d at %s; consent %s accepted; %s %s after %d attempt(s); application assertion method %q",
-			s.Ref, s.Name, s.Email, signed.Seq, fmtTime(signed.At), d.Consent.Version, d.Challenge.Method, d.Challenge.Result, d.Challenge.Attempts, a.Method))
+		verification := fmt.Sprintf("Passed verification with %q.", d.Challenge.Method)
+		switch d.Challenge.Method {
+		case evidence.ChallengeEmail:
+			verification = fmt.Sprintf("Confirmed email by code (attempts: %d).", d.Challenge.Attempts)
+		case "app_session":
+			verification = "Used a verified login to the app."
+		}
+		details = append(details, fmt.Sprintf("%s <%s> (%s) signed at %s (event %d). Accepted consent version %s. %s Sign-in method reported by the app: %q.",
+			s.Name, s.Email, s.Ref, fmtTime(signed.At), signed.Seq, d.Consent.Version, verification, a.Method))
 	}
 	if len(problems) > 0 {
 		return Check{Name: CheckAttribution, Status: Failed, Reason: strings.Join(problems, "; "), Details: details}
 	}
 	return Check{
 		Name: CheckAttribution, Status: Passed, Details: details,
-		Reason: fmt.Sprintf("%d of %d signers have a signed event bound to D0 with consent and a passed challenge (recorded evidence, not proof of identity)", len(details), len(ev.Signers)),
+		Reason: fmt.Sprintf("The record shows that %d of %d people passed verification and agreed to sign the original PDF. This alone cannot prove who they are.", len(details), len(ev.Signers)),
 	}
 }

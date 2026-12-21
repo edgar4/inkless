@@ -102,10 +102,17 @@ func summaryContents(lines []string, drawings map[int][][][]int) [][]byte {
 		row = 0
 	}
 	for i, line := range lines {
-		wrapped := wrap(line, 95)
+		var wrapped []string
+		for _, part := range strings.Split(line, "\n") {
+			wrapped = append(wrapped, wrap(part, 95)...)
+		}
 		drawing := drawings[i]
 		valid := len(drawing) > 0
-		if valid && row > 0 && row+len(wrapped)+6 > maxSummaryLines {
+		rows := len(wrapped)
+		if valid {
+			rows += 6
+		}
+		if row > 0 && row+rows > maxSummaryLines {
 			flush()
 		}
 		for j, text := range wrapped {

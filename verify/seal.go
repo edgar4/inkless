@@ -52,7 +52,7 @@ func checkToken(token, message []byte, roots *x509.CertPool) (Status, time.Time,
 		return Failed, ts.Time, "imprint does not match"
 	}
 	if roots == nil {
-		return Indeterminate, ts.Time, fmt.Sprintf("valid at %s, but no TSA trust anchors configured", fmtTime(ts.Time))
+		return Indeterminate, ts.Time, fmt.Sprintf("The timestamp matches at %s. Supply a trusted certificate for the timestamp authority to verify its source.", fmtTime(ts.Time))
 	}
 	inter := x509.NewCertPool()
 	for _, c := range p7.Certificates {
@@ -64,7 +64,7 @@ func checkToken(token, message []byte, roots *x509.CertPool) (Status, time.Time,
 	}); err != nil {
 		return Failed, ts.Time, fmt.Sprintf("TSA certificate %q not trusted: %v", tsaCert.Subject.CommonName, err)
 	}
-	return Passed, ts.Time, fmt.Sprintf("genTime %s by %q", fmtTime(ts.Time), tsaCert.Subject.CommonName)
+	return Passed, ts.Time, fmt.Sprintf("Timestamp issued at %s by %q.", fmtTime(ts.Time), tsaCert.Subject.CommonName)
 }
 
 var byteRangePattern = regexp.MustCompile(`/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]`)
@@ -136,7 +136,7 @@ func checkSeal(data []byte, opts *Options, extra []*x509.Certificate, keys keyLi
 	if p7 == nil {
 		return failSeal, failDoc
 	}
-	integrity = check(CheckDocument, Passed, "seal covers the whole file and its digest matches (no evidence to compare D0/D1)")
+	integrity = check(CheckDocument, Passed, "The seal covers the entire PDF and the file matches it. Supply evidence.zip to compare it with the original.")
 
 	signer := p7.GetOnlySigner()
 	if signer == nil {
@@ -162,7 +162,7 @@ func checkSeal(data []byte, opts *Options, extra []*x509.Certificate, keys keyLi
 		return sfail("signature timestamp: %s", tsWhy), integrity
 	}
 	if opts.SealRoots == nil {
-		return check(CheckSeal, Indeterminate, "CMS signature by %q valid, but no seal trust anchors configured", signer.Subject.CommonName), integrity
+		return check(CheckSeal, Indeterminate, "The signature matches the certificate for %q. Supply a trusted root certificate to verify the seal.", signer.Subject.CommonName), integrity
 	}
 	inter := x509.NewCertPool()
 	for _, c := range append(p7.Certificates, extra...) {
@@ -182,7 +182,7 @@ func checkSeal(data []byte, opts *Options, extra []*x509.Certificate, keys keyLi
 	if tsStatus == Indeterminate {
 		status = Indeterminate
 	}
-	return check(CheckSeal, status, "sealed by %q (chain trusted); signature timestamp %s; %s", signer.Subject.CommonName, tsWhy, bindWhy), integrity
+	return check(CheckSeal, status, "The seal certificate for %q is trusted. %s %s", signer.Subject.CommonName, tsWhy, bindWhy), integrity
 }
 
 // openSeal checks one ByteRange candidate: the gap must be exactly the hex
@@ -239,15 +239,15 @@ func checkSealUsage(c *x509.Certificate) error {
 func bindSealKey(signer *x509.Certificate, keys keyList, at time.Time, timeTrusted bool) (status Status, reason string) {
 	switch {
 	case errors.Is(keys.err, errNoKeyList):
-		return Passed, "key-list binding not checked: no key list supplied, so a compromised seal key would not be detected"
+		return Passed, "Without a key list, Inkless cannot tell if the seal key was reported as compromised."
 	case keys.err != nil:
-		return Indeterminate, fmt.Sprintf("key-list binding not checked: %v", keys.err)
+		return Indeterminate, fmt.Sprintf("Inkless could not check the seal key against the key list. %v", keys.err)
 	case !keys.trusted:
-		return Indeterminate, "key-list binding not checked: no key-list root is pinned"
+		return Indeterminate, "Supply a trusted root key to verify the key list."
 	}
 	pub, ok := signer.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
 	if !ok {
-		return Indeterminate, "key-list binding not checked: unsupported seal key type"
+		return Indeterminate, "Inkless cannot check this type of seal key against the key list."
 	}
 	for i := range keys.list.Keys {
 		k := &keys.list.Keys[i]
@@ -258,11 +258,11 @@ func bindSealKey(signer *x509.Certificate, keys keyList, at time.Time, timeTrust
 			return Failed, "seal key: " + err.Error()
 		}
 		if !timeTrusted && k.CompromisedAt != nil {
-			return Indeterminate, fmt.Sprintf("seal key is listed as kid %q, which is marked compromised, and no trusted timestamp shows the seal predates it", k.KID)
+			return Indeterminate, fmt.Sprintf("The key list marks seal key %q as compromised. No trusted timestamp shows whether the seal came first.", k.KID)
 		}
-		return Passed, fmt.Sprintf("seal key is kid %q in the key list", k.KID)
+		return Passed, fmt.Sprintf("The seal matches key %q in the key list.", k.KID)
 	}
-	return Indeterminate, "seal key is not in the key list"
+	return Indeterminate, "The key list does not include the seal key."
 }
 
 type essCertIDv2 struct {

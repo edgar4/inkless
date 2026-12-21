@@ -334,7 +334,7 @@ func TestSealKeyBinding(t *testing.T) {
 	t.Run("no key list", func(t *testing.T) {
 		r := verify.PDF(fx.Final, trust(fx))
 		expect(t, r, with(verify.Passed))
-		if !strings.Contains(r.Get(verify.CheckSeal).Reason, "key-list binding not checked") {
+		if !strings.Contains(r.Get(verify.CheckSeal).Reason, "cannot tell if the seal key was reported as compromised") {
 			t.Errorf("reason does not state the limitation: %s", r.Get(verify.CheckSeal).Reason)
 		}
 	})

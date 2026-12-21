@@ -751,16 +751,13 @@ func maskEmail(e string) string {
 }
 
 func codeMessage(to, app, locale, code string) mail.Message {
+	subject := "Your code to confirm your email"
+	body := "Your code is %s.\n\nEnter it on the signing page for %s within %d minutes. Entering the code confirms your email address. You still decide whether to sign.\n\nKeep this code private. If you didn't ask for it, ignore this email."
 	if locale == "pt-PT" {
-		return mail.Message{
-			To: to, Subject: "O seu código de assinatura",
-			Text: fmt.Sprintf("O seu código para assinar um documento de %s é %s. É válido durante 10 minutos. Se não estava à espera deste email, ignore-o.", app, code),
-		}
+		subject = "Código para confirmar o seu email"
+		body = "O seu código é %s.\n\nIntroduza o código na página de assinatura de %s nos próximos %d minutos. Este passo apenas confirma o seu email. Depois, pode decidir se quer assinar.\n\nNão partilhe o código. Se não o pediu, ignore este email."
 	}
-	return mail.Message{
-		To: to, Subject: "Your signing code",
-		Text: fmt.Sprintf("Your code to sign a document from %s is %s. It is valid for 10 minutes. If you did not expect this email, ignore it.", app, code),
-	}
+	return mail.Message{To: to, Subject: subject, Text: fmt.Sprintf(body, code, app, int(CodeTTL/time.Minute))}
 }
 
 func validDrawing(d [][][]int) bool {
