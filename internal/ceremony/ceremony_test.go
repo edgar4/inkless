@@ -3,7 +3,10 @@ package ceremony
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/edgar4/inkless/internal/service"
 )
 
 func TestIP(t *testing.T) {
@@ -33,6 +36,39 @@ func TestIP(t *testing.T) {
 			if got := (&ui{opts: Options{TrustProxy: tc.trust}}).ip(r); got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
+		})
+	}
+}
+
+func TestSigningGuidance(t *testing.T) {
+	for _, locale := range []string{"en", "pt-PT"} {
+		t.Run(locale, func(t *testing.T) {
+			tr := texts(locale)
+			c := &service.Ceremony{RequestID: "request", Locale: locale, Open: true}
+			check := func(want, unwanted string) {
+				t.Helper()
+				var body strings.Builder
+				if err := page.Execute(&body, view{Ceremony: c, T: tr}); err != nil {
+					t.Fatal(err)
+				}
+				if tr[want] == "" || !strings.Contains(body.String(), tr[want]) || strings.Contains(body.String(), tr[unwanted]) {
+					t.Fatalf("expected %s without %s: %s", want, unwanted, body.String())
+				}
+			}
+			c.Challenge = "expired"
+			check("msg_too_many_codes", "code_resend")
+			c.CodeSendsLeft = 1
+			check("code_resend", "msg_too_many_codes")
+			c.Challenge = "pending"
+			c.AttemptsLeft = 1
+			check("one_try", "attempts_left")
+			c.Challenge = "passed"
+			c.Pages = 1
+			check("one_page", "review_again")
+			c.AppReview = true
+			check("review_again", "review_help")
+			c.Outcome = "declined"
+			check("done_declined", "done_signed")
 		})
 	}
 }

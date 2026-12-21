@@ -230,7 +230,7 @@ func (s *Service) Ceremony(ctx context.Context, secret string) (*Ceremony, error
 		}
 		c = &Ceremony{
 			Nonce: ss.Nonce, AppName: a.Name, BrandColor: a.BrandColor, Locale: r.Locale, RequestID: r.ID, Outcome: ss.Outcome,
-			CodeSendsLeft: CodeSends - ss.CodeSends, DocumentSHA256: d.SHA256, Pages: d.Pages,
+			DocumentSHA256: d.SHA256, Pages: d.Pages,
 			ConsentVersion: r.ConsentVersion, ConsentText: ConsentText(r.ConsentVersion, r.Locale),
 		}
 		fields, err := signatureFields(r.ConsentVersion, r.Metadata)
@@ -257,6 +257,7 @@ func (s *Service) Ceremony(ctx context.Context, secret string) (*Ceremony, error
 		if err != nil {
 			return err
 		}
+		c.CodeSendsLeft = min(CodeSends-ss.CodeSends, maxSignerSends-lim.Sends)
 		now := s.now()
 		switch {
 		case !now.Before(*ss.CeremonyExpiresAt):
