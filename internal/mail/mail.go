@@ -1,4 +1,4 @@
-// Package mail sends Inkless's own emails (signing codes only).
+// Package mail sends Inkless's own emails: signing codes and invitations.
 package mail
 
 import (
@@ -24,14 +24,21 @@ type Mailer interface {
 }
 
 // Log is the development mailer: it logs a masked recipient and the
-// six-digit code found in the message, and sends nothing. Never use it in
-// production, since codes appear in logs.
+// six-digit code or link found in the message, and sends nothing. Never use
+// it in production, since codes and links appear in logs.
 type Log struct{ Logger *slog.Logger }
 
-var codeRE = regexp.MustCompile(`\b\d{6}\b`)
+var (
+	codeRE = regexp.MustCompile(`\b\d{6}\b`)
+	linkRE = regexp.MustCompile(`https?://\S+`)
+)
 
-// Send logs the code in m instead of delivering it.
+// Send logs the code or link in m instead of delivering it.
 func (l Log) Send(_ context.Context, m Message) error {
+	if link := linkRE.FindString(m.Text); link != "" {
+		l.Logger.Info("dev mail (not sent)", "to", mask(m.To), "link", link)
+		return nil
+	}
 	l.Logger.Info("dev mail (not sent)", "to", mask(m.To), "code", codeRE.FindString(m.Text))
 	return nil
 }

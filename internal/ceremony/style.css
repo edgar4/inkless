@@ -1,24 +1,44 @@
-  * { box-sizing: border-box; }
-  body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1b1b1b; background: #f4f5f7; }
-  header { background: var(--brand); color: #fff; padding: 14px 16px; }
-  header small { display: block; opacity: .85; }
-  main { max-width: 860px; margin: 0 auto; padding: 16px; }
-  .card { background: #fff; border-radius: 8px; padding: 20px; margin-bottom: 16px; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
-  .msg { border-left: 4px solid #b3261e; background: #fdecea; padding: 10px 12px; margin-bottom: 16px; }
-  button { font: inherit; padding: 10px 18px; border: 0; border-radius: 6px; background: var(--brand); color: #fff; cursor: pointer; }
-  button.secondary { background: #e3e5e8; color: #1b1b1b; }
-  input[type=text], textarea { font: inherit; padding: 8px 10px; border: 1px solid #b8bcc2; border-radius: 6px; width: 100%; max-width: 320px; }
-  textarea { max-width: 100%; }
-  iframe { width: 100%; height: 70vh; border: 1px solid #d0d3d8; border-radius: 6px; }
-  .digest { font: 12px/1.4 ui-monospace, monospace; word-break: break-all; color: #555; }
-  .consent { background: #f7f8fa; padding: 12px; border-radius: 6px; }
-  footer { color: #666; font-size: 13px; padding: 0 16px 24px; max-width: 860px; margin: 0 auto; }
-  details { margin-top: 16px; }
-  .drawing { margin: 0 0 18px; }
-  .drawing summary { cursor: pointer; color: var(--brand); font-weight: 600; }
-  .drawing canvas { display: block; width: min(100%, 480px); height: auto; outline: 1px solid #aeb8c2; border-radius: 6px; touch-action: none; cursor: crosshair; }
-  .drawing button { margin-top: 12px; padding: 6px 12px; }
-  .drawing [role=alert] { color: #b3261e; }
-
+* { box-sizing: border-box; }
+:root {
+  --line: color-mix(in srgb, var(--text) 22%, var(--surface));
+  --muted: color-mix(in srgb, var(--text) 72%, var(--bg));
+  --tint: color-mix(in srgb, var(--text) 4%, var(--surface));
+  --danger: #b3261e;
+}
+body { margin: 0; font: 16px/1.5 var(--font); color: var(--text); background: var(--bg); }
+a { color: var(--brand); }
+header { background: var(--surface); border-bottom: 1px solid var(--line); }
+header > div { max-width: 860px; margin: 0 auto; padding: 14px 16px; display: flex; align-items: center; gap: 10px; min-height: 64px; }
+header small { color: var(--muted); }
+header strong { color: var(--brand); font-size: 18px; }
+header img { display: block; max-height: 36px; max-width: 220px; }
+main { max-width: 860px; margin: 0 auto; padding: 16px; }
+h1, h2 { line-height: 1.25; margin: 0 0 8px; }
+h1 { font-size: 22px; }
+h2 { font-size: 18px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; margin-bottom: 16px; }
+.msg { border-left: 4px solid var(--danger); background: color-mix(in srgb, var(--danger) 10%, var(--surface)); border-radius: var(--radius); padding: 10px 12px; margin-bottom: 16px; }
+button, .continue { display: inline-block; font: inherit; font-weight: 600; padding: 10px 18px; border: 0; border-radius: var(--radius); background: var(--brand); color: var(--on-brand); cursor: pointer; text-decoration: none; }
+button:hover, .continue:hover { background: color-mix(in srgb, var(--brand) 88%, var(--text)); }
+button.secondary { background: color-mix(in srgb, var(--text) 10%, var(--surface)); color: var(--text); }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+input[type=text], textarea { font: inherit; color: var(--text); background: var(--surface); padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); width: 100%; max-width: 320px; }
+input[type=checkbox] { accent-color: var(--brand); }
+textarea { max-width: 100%; }
+iframe { width: 100%; height: 70vh; border: 1px solid var(--line); border-radius: var(--radius); }
+.digest { font: 12px/1.4 ui-monospace, monospace; word-break: break-all; color: var(--muted); }
+.consent { background: var(--tint); padding: 12px; border-radius: var(--radius); }
+footer { color: var(--muted); font-size: 13px; padding: 0 16px 24px; max-width: 860px; margin: 0 auto; }
+footer p { margin: 0 0 4px; }
+footer a { color: inherit; }
+details { margin-top: 16px; }
+summary { cursor: pointer; }
+.drawing { margin: 0 0 18px; }
+.drawing summary { color: var(--brand); font-weight: 600; }
+.drawing canvas { display: block; width: min(100%, 480px); height: auto; outline: 1px solid var(--line); border-radius: var(--radius); background: #fff; touch-action: none; cursor: crosshair; }
+.drawing button { margin-top: 12px; padding: 6px 12px; }
+.drawing [role=alert] { color: var(--danger); }
 .locations { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 20px; }
-.locations svg { display: block; border: 1px solid #aeb8c2; margin-bottom: 4px; }
+.locations svg { display: block; border: 1px solid var(--line); background: #fff; margin-bottom: 4px; }
+.card > :first-child { margin-top: 0; }
+.card > :last-child { margin-bottom: 0; }

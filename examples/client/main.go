@@ -1,9 +1,15 @@
-// Command client shows an integration with a running Inkless using only the
-// public client package: upload a PDF, create and issue a signing request,
-// open a signer session and receive webhooks. All data is synthetic.
+// Command client is a complete integration that uses only the public client
+// package. It uploads a PDF, asks one signer to sign, brings them back to
+// this app when they finish, and saves final.pdf and evidence.zip. All data
+// is synthetic.
 //
-// Configuration: INKLESS_URL, INKLESS_API_KEY, INKLESS_WEBHOOK_SECRET and
-// the PDF path as the only argument.
+// Start inkless dev in the same folder, then run:
+//
+//	go run ./examples/client [FILE.pdf]
+//
+// Settings come from the environment or .inkless/dev.env. Start inkless dev
+// with -webhook-url http://localhost:3000/webhooks to also receive and
+// verify webhooks.
 package main
 
 import (
@@ -11,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"time"
@@ -19,60 +26,66 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 2 {
-		log.Fatal("usage: client FILE.pdf")
+	path := "cmd/inkless/sample.pdf"
+	if len(os.Args) > 1 {
+		path = os.Args[1]
 	}
-	if err := run(context.Background(), os.Args[1]); err != nil {
+	pdf, err := os.ReadFile(path) //nolint:gosec // path is an operator-supplied CLI argument
+	if err != nil {
+		log.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "localhost:3000")
+	if err != nil {
+		log.Fatal(err)
+	}
+	link := func(u string) { log.Printf("open this link to sign: %s", u) } //nolint:gosec // G706: a URL from the Inkless API
+	if err = run(context.Background(), client.FromEnv(), ln, "http://localhost:3000", pdf, link); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, pdfPath string) error {
-	c := &client.Client{BaseURL: os.Getenv("INKLESS_URL"), APIKey: os.Getenv("INKLESS_API_KEY")}
-	pdf, err := os.ReadFile(pdfPath) //nolint:gosec // path is an operator-supplied CLI argument
-	if err != nil {
-		return fmt.Errorf("read pdf: %w", err)
-	}
-	doc, err := c.UploadDocument(ctx, pdf, client.IdempotencyKey())
-	if err != nil {
-		return fmt.Errorf("upload: %w", err)
-	}
-	req, err := c.CreateSigningRequest(ctx, client.CreateSigningRequest{
-		DocumentID: doc.ID,
-		Routing:    "sequential",
-		ExpiresAt:  time.Now().Add(7 * 24 * time.Hour),
-		Signers: []client.SignerInput{
-			{Ref: "landlord", Name: "Alex Example", Email: "alex@example.test", Order: 1},
-			{Ref: "tenant", Name: "Sam Sample", Email: "sam@example.test", Order: 2},
-		},
+func run(ctx context.Context, c *client.Client, ln net.Listener, origin string, pdf []byte, link func(string)) error {
+	req, err := c.StartSigning(ctx, pdf, client.CreateSigningRequest{
+		Signers: []client.SignerInput{{Ref: "tenant", Name: "Sam Sample", Email: "sam@example.test"}},
 	}, client.IdempotencyKey())
 	if err != nil {
-		return fmt.Errorf("create request: %w", err)
+		return fmt.Errorf("start signing: %w", err)
 	}
-	if req, err = c.Issue(ctx, req.ID, client.IdempotencyKey()); err != nil {
-		return fmt.Errorf("issue: %w", err)
-	}
-	sess, err := c.CreateSession(ctx, req.ID, "landlord", client.CreateSession{
-		Assertion: client.Assertion{Subject: "user-1", Email: "alex@example.test", Method: "password", AuthenticatedAt: time.Now()},
-		ReturnURL: "https://app.example.test/after-signing",
+	sess, err := c.CreateSession(ctx, req.ID, "tenant", client.CreateSession{
+		Assertion: client.Assertion{Subject: "user-1", Email: "sam@example.test", Method: "password", AuthenticatedAt: time.Now()},
+		ReturnURL: origin + "/done",
 	}, client.IdempotencyKey())
 	if err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}
-	log.Printf("send the signer to %s", sess.URL)
-
-	srv := &http.Server{
-		Addr:              "127.0.0.1:9000",
-		Handler:           webhookHandler(c, []string{os.Getenv("INKLESS_WEBHOOK_SECRET")}),
-		ReadHeaderTimeout: 10 * time.Second,
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /done", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "Thanks for signing. You can close this tab.")
+	})
+	if secret := client.Getenv("INKLESS_WEBHOOK_SECRET"); secret != "" {
+		mux.Handle("POST /webhooks", webhookHandler([]string{secret}))
 	}
-	if err = srv.ListenAndServe(); err != nil {
-		return fmt.Errorf("serve webhooks: %w", err)
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+	link(sess.URL)
+	if _, err = c.WaitForArtifacts(ctx, req.ID, time.Second); err != nil {
+		return fmt.Errorf("wait for signing: %w", err)
+	}
+	for _, name := range []string{"final.pdf", "evidence.zip"} {
+		b, aerr := c.Artifact(ctx, req.ID, name)
+		if aerr != nil {
+			return fmt.Errorf("download %s: %w", name, aerr)
+		}
+		if werr := os.WriteFile(name, b, 0o600); werr != nil { //nolint:gosec // G703: name is one of two constants
+			return fmt.Errorf("save %s: %w", name, werr)
+		}
+		log.Printf("saved %s", name)
 	}
 	return nil
 }
 
-func webhookHandler(c *client.Client, secrets []string) http.Handler {
+func webhookHandler(secrets []string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		if err != nil {
@@ -85,14 +98,6 @@ func webhookHandler(c *client.Client, secrets []string) http.Handler {
 			return
 		}
 		log.Printf("event %s for request %s", ev.Type, ev.RequestID) //nolint:gosec // event fields were authenticated by VerifyWebhook
-		if ev.Type == client.EventRequestCompleted {
-			final, aerr := c.Artifact(r.Context(), ev.RequestID, "final.pdf")
-			if aerr != nil {
-				http.Error(w, "fetch artifact", http.StatusBadGateway)
-				return
-			}
-			log.Printf("sealed pdf: %d bytes", len(final)) //nolint:gosec // logs a length only
-		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 }

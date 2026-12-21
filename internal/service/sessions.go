@@ -29,6 +29,19 @@ var (
 
 // CreateSession returns a one-use link for an authenticated signer.
 func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assertion json.RawMessage, returnURL string) (*client.Session, error) {
+	if returnURL == "" {
+		return nil, errf(422, "return_url_not_allowed", "return_url must be an absolute http(s) URL without fragment")
+	}
+	var a client.Assertion
+	if json.Unmarshal(assertion, &a) == nil && strings.EqualFold(strings.TrimSpace(a.Method), InviteMethod) {
+		return nil, errf(422, "invalid_request", "assertion method %q is reserved for emailed invitations", InviteMethod)
+	}
+	return s.createSession(ctx, app, id, ref, assertion, returnURL)
+}
+
+// createSession is CreateSession; an empty returnURL leaves the signer on
+// the finished page.
+func (s *Service) createSession(ctx context.Context, app, id, ref string, assertion json.RawMessage, returnURL string) (*client.Session, error) {
 	var a client.Assertion
 	if err := json.Unmarshal(assertion, &a); err != nil || a.Subject == "" || a.Email == "" || a.Method == "" || a.AuthenticatedAt.IsZero() {
 		return nil, errf(422, "invalid_request", "assertion needs subject, email, method and authenticated_at")
@@ -37,7 +50,7 @@ func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assert
 		return nil, errf(422, "invalid_request", "assertion authenticated_at is in the future")
 	}
 	u, err := url.Parse(returnURL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Fragment != "" || u.User != nil {
+	if returnURL != "" && (err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Fragment != "" || u.User != nil) {
 		return nil, errf(422, "return_url_not_allowed", "return_url must be an absolute http(s) URL without fragment")
 	}
 	compact, err := json.Marshal(assertion)
@@ -47,7 +60,7 @@ func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assert
 	tok := token()
 	out := &client.Session{}
 	err = s.withRequest(ctx, app, id, func(t *rtx) error {
-		if !slices.Contains(t.app.AllowedOrigins, u.Scheme+"://"+u.Host) {
+		if returnURL != "" && !slices.Contains(t.app.AllowedOrigins, u.Scheme+"://"+u.Host) {
 			return errf(422, "return_url_not_allowed", "return_url origin is not allowed for this application")
 		}
 		if !t.open() {
@@ -98,9 +111,10 @@ func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assert
 func (s *Service) LinkNonce(tok string) string { return hex.EncodeToString(s.hmac("link", tok)) }
 
 // PeekLink reports whether the link token tok can still be opened, without
-// consuming it.
-func (s *Service) PeekLink(ctx context.Context, tok string) error {
-	return s.tx(ctx, func(x storage.Tx) error {
+// consuming it, and returns the application's look and the request's locale.
+func (s *Service) PeekLink(ctx context.Context, tok string) (*Ceremony, error) {
+	var c *Ceremony
+	err := s.tx(ctx, func(x storage.Tx) error {
 		ss, err := x.SessionByToken(ctx, sha(tok))
 		if errors.Is(err, storage.ErrNotFound) {
 			return errLinkInvalid
@@ -111,8 +125,22 @@ func (s *Service) PeekLink(ctx context.Context, tok string) error {
 		if ss.OpenedAt != nil || !s.now().Before(ss.LinkExpiresAt) {
 			return errLinkInvalid
 		}
+		r, err := x.Request(ctx, ss.RequestID)
+		if err != nil {
+			return err
+		}
+		a, err := x.Application(ctx, r.ApplicationID)
+		if err != nil {
+			return err
+		}
+		b, err := branding(a)
+		if err != nil {
+			return err
+		}
+		c = &Ceremony{Branding: *b, Locale: r.Locale}
 		return nil
 	})
+	return c, err
 }
 
 // OpenSession consumes a session link and returns the browser secret that
@@ -180,10 +208,9 @@ func latestChallenge(ctx context.Context, x storage.Tx, sessionID string) (*stor
 
 // Ceremony is what the signing pages render.
 type Ceremony struct {
-	Fields      []client.SignatureField
-	Nonce       string
-	AppName     string
-	BrandColor  string
+	Fields []client.SignatureField
+	Nonce  string
+	Branding
 	Locale      string
 	SignerName  string
 	MaskedEmail string
@@ -228,8 +255,12 @@ func (s *Service) Ceremony(ctx context.Context, secret string) (*Ceremony, error
 		if err != nil {
 			return err
 		}
+		b, err := branding(a)
+		if err != nil {
+			return err
+		}
 		c = &Ceremony{
-			Nonce: ss.Nonce, AppName: a.Name, BrandColor: a.BrandColor, Locale: r.Locale, RequestID: r.ID, Outcome: ss.Outcome,
+			Nonce: ss.Nonce, Branding: *b, Locale: r.Locale, RequestID: r.ID, Outcome: ss.Outcome,
 			DocumentSHA256: d.SHA256, Pages: d.Pages,
 			ConsentVersion: r.ConsentVersion, ConsentText: ConsentText(r.ConsentVersion, r.Locale),
 		}
@@ -732,7 +763,7 @@ func (t *rtx) allSigned() bool {
 
 func returnWith(raw, requestID, outcome string) string {
 	u, err := url.Parse(raw)
-	if err != nil {
+	if raw == "" || err != nil {
 		return ""
 	}
 	q := u.Query()

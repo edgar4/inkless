@@ -1,6 +1,7 @@
-# Development with no configuration: SQLite and blobs in a volume, synthetic
-# keys, a built-in test TSA, and mail caught by Mailpit
+# Development with no configuration: `inkless dev` with SQLite and blobs in a
+# volume, synthetic keys, a built-in test TSA, and mail caught by Mailpit
 # (http://localhost:8025; MAILPIT_PORT and MAILPIT_SMTP_PORT move its ports).
+# The logs show a sample signing link and the dev app's settings.
 #
 #   docker compose up
 #
@@ -15,6 +16,7 @@ services:
   inkless:
     build: .
     image: inkless:dev
+    command: [dev]
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]

@@ -48,6 +48,8 @@ type Env struct {
 	// Clock is the service's clock. Advance it to move time forward
 	// without waiting.
 	Clock *Clock
+	// TSAURL is the local timestamp authority the service uses.
+	TSAURL string
 
 	srv, tsa *httptest.Server
 	cancel   func()
@@ -88,6 +90,7 @@ func StartWith(ctx context.Context, dbURL string, keys *signer.Keys, tsa devpki.
 	}
 	e := &Env{Mailer: &Mailer{}, Keys: keys, Store: st, Clock: &Clock{}, done: make(chan struct{}), blobDir: blobDir}
 	e.tsa = httptest.NewServer(devpki.TSAHandler(tsa, time.Now))
+	e.TSAURL = e.tsa.URL
 	e.srv = httptest.NewUnstartedServer(nil)
 	e.URL = "http://" + e.srv.Listener.Addr().String()
 	e.Service = service.New(st, service.Config{
@@ -106,7 +109,7 @@ func StartWith(ctx context.Context, dbURL string, keys *signer.Keys, tsa devpki.
 // Complete runs one single-signer request to completion and returns its
 // sealed PDF and evidence package.
 func (e *Env) Complete(ctx context.Context) (final, pkg []byte, err error) {
-	creds, err := e.Service.CreateApplication(ctx, service.ApplicationSettings{Name: "Synthetic App", AllowedOrigins: []string{"https://app.example.test"}})
+	creds, err := e.Service.CreateApplication(ctx, &service.ApplicationSettings{Name: "Synthetic App", AllowedOrigins: []string{"https://app.example.test"}})
 	if err != nil {
 		return nil, nil, fmt.Errorf("create application: %w", err)
 	}
@@ -223,25 +226,36 @@ func (m *Mailer) Send(ctx context.Context, msg mail.Message) error {
 	return nil
 }
 
-var codeRE = regexp.MustCompile(`\b(\d{6})\b`)
+var (
+	codeRE = regexp.MustCompile(`\b(\d{6})\b`)
+	linkRE = regexp.MustCompile(`https?://\S+/i/\S+`)
+)
 
 // LastCode returns the most recent code mailed to addr, or "" if there is
 // none.
-func (m *Mailer) LastCode(addr string) string {
+func (m *Mailer) LastCode(addr string) string { return m.last(addr, codeRE) }
+
+// LastInvite returns the most recent invitation link mailed to addr, or ""
+// if there is none.
+func (m *Mailer) LastInvite(addr string) string { return m.last(addr, linkRE) }
+
+func (m *Mailer) last(addr string, re *regexp.Regexp) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.mailpit != "" {
-		return mailpitCode(m.mailpit, addr)
+		return mailpitFind(m.mailpit, addr, re)
 	}
 	for i := len(m.msgs) - 1; i >= 0; i-- {
 		if m.msgs[i].To == addr {
-			return codeRE.FindString(m.msgs[i].Text)
+			if v := re.FindString(m.msgs[i].Text); v != "" {
+				return v
+			}
 		}
 	}
 	return ""
 }
 
-func mailpitCode(api, addr string) string {
+func mailpitFind(api, addr string, re *regexp.Regexp) string {
 	var list struct{ Messages []struct{ ID string } }
 	if getJSON(api+"/api/v1/search?limit=1&query="+url.QueryEscape(`to:"`+addr+`"`), &list) != nil || len(list.Messages) == 0 {
 		return ""
@@ -250,7 +264,7 @@ func mailpitCode(api, addr string) string {
 	if getJSON(api+"/api/v1/message/"+url.PathEscape(list.Messages[0].ID), &msg) != nil {
 		return ""
 	}
-	return codeRE.FindString(msg.Text)
+	return re.FindString(msg.Text)
 }
 
 func getJSON(u string, v any) error {

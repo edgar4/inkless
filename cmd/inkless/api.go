@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"io"
-	"os"
 	"time"
 
 	"github.com/edgar4/inkless/client"
@@ -45,15 +44,10 @@ func runAPI(sub string, args []string, stdout, stderr io.Writer) error {
 			return usageError("-since: " + err.Error())
 		}
 	}
-	key := os.Getenv("INKLESS_API_KEY")
-	if key == "" {
-		return usageError("INKLESS_API_KEY is required")
+	c := client.FromEnv()
+	if c.APIKey == "" {
+		return usageError("INKLESS_API_KEY is required (inkless dev writes one to " + client.DevEnvFile + ")")
 	}
-	base := os.Getenv("INKLESS_API_URL")
-	if base == "" {
-		base = "http://127.0.0.1:8080"
-	}
-	c := client.New(base, key)
 	ctx := context.Background()
 	var v any
 	var err error

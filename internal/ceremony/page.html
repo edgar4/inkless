@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>{{.T.title}}</title>
-<link rel="stylesheet" href="/c/style.css">
+<link rel="stylesheet" href="/c/style.css{{if .AppID}}?app={{.AppID}}{{end}}">
 </head>
 <body>
-<header>{{if .AppName}}<small>{{.T.from}}</small><strong>{{.AppName}}</strong>{{else}}<strong>{{.T.title}}</strong>{{end}}</header>
+<header><div>{{if .Theme.Logo}}<img src="/c/logo?app={{.AppID}}" alt="{{.AppName}}">{{else if .AppName}}<small>{{.T.from}}</small> <strong>{{.AppName}}</strong>{{else}}<strong>{{.T.title}}</strong>{{end}}</div></header>
 <main>
 {{if and .Message (not .Closed)}}<div class="msg" role="alert">{{.Message}}</div>{{end}}
 {{if .Handoff}}
@@ -22,7 +22,7 @@
 {{else if .LinkNonce}}
   <div class="card">
     <p>{{.T.start_intro}}</p>
-    <form method="post" action="/s/{{.Token}}">
+    <form method="post" action="{{.Action}}">
       <input type="hidden" name="nonce" value="{{.LinkNonce}}">
       <p><button type="submit">{{.T.start}}</button></p>
     </form>
@@ -126,6 +126,9 @@
   {{end}}
 {{end}}
 </main>
-<footer>{{.T.powered}}</footer>
+<footer>
+<p>{{.T.powered}}</p>
+{{if not .Theme.HidePoweredBy}}<p>{{.T.secured_by}} <a href="https://github.com/edgar4/inkless" target="_blank" rel="noopener">Inkless</a></p>{{end}}
+</footer>
 </body>
 </html>

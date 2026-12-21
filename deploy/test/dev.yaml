@@ -1,0 +1,12 @@
+# Runs the templates in development mode for deploy/test/drill.sh.
+services:
+  inkless:
+    image: ${INKLESS_IMAGE:-inkless:dev}
+    command: [dev]
+    environment:
+      INKLESS_PUBLIC_URL: http://localhost:18480
+      INKLESS_DEV: "true"
+      INKLESS_SIGNING_KEY: ""
+      INKLESS_SMTP_URL: ""
+      INKLESS_TSA_URL: ""
+    ports: ["127.0.0.1:18480:8080"]

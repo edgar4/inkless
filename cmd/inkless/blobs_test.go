@@ -22,7 +22,7 @@ func TestBlobsGC(t *testing.T) {
 	t.Setenv("INKLESS_BLOB_URL", "file:"+filepath.Join(dir, "blobs"))
 	ctx := context.Background()
 	st := mustStore(t)
-	app, err := service.New(st, service.Config{}).CreateApplication(ctx, service.ApplicationSettings{Name: "Synthetic"})
+	app, err := service.New(st, service.Config{}).CreateApplication(ctx, &service.ApplicationSettings{Name: "Synthetic"})
 	if err != nil {
 		t.Fatal(err)
 	}

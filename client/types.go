@@ -84,18 +84,23 @@ type CreateSigningRequest struct {
 	// DocumentID is a document of this application, see Client.UploadDocument.
 	DocumentID string        `json:"document_id"`
 	Signers    []SignerInput `json:"signers"`
-	// Routing is "parallel" or "sequential".
-	Routing string `json:"routing"`
+	// Routing is "parallel" or "sequential"; empty selects "parallel".
+	Routing string `json:"routing,omitempty"`
 	// Assurance is the signer authentication method; empty selects
 	// "email_code".
 	Assurance string `json:"assurance,omitempty"`
+	// InviteByEmail makes Inkless email each signer a signing link when it
+	// is their turn, so the application needs no CreateSession call. It
+	// requires the "email_code" assurance.
+	InviteByEmail bool `json:"invite_by_email,omitempty"`
 	// ConsentVersion selects the consent text; empty selects "v1".
 	ConsentVersion string `json:"consent_version,omitempty"`
 	// Locale is the language of the signing pages and consent text, "en" or
 	// "pt-PT"; empty selects "en".
 	Locale string `json:"locale,omitempty"`
-	// ExpiresAt must be in the future and within one year.
-	ExpiresAt time.Time `json:"expires_at"`
+	// ExpiresAt must be in the future and within one year; zero selects 30
+	// days from now.
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
 	// ExternalRef is the application's own reference, returned as given.
 	ExternalRef string `json:"external_ref,omitempty"`
 	// Metadata is a JSON object of at most 8 KiB, returned as given.
@@ -113,6 +118,8 @@ type Signer struct {
 	SignedAt      *time.Time `json:"signed_at,omitempty"`
 	DeclinedAt    *time.Time `json:"declined_at,omitempty"`
 	DeclineReason string     `json:"decline_reason,omitempty"`
+	// InvitedAt is when Inkless last emailed the signer a link.
+	InvitedAt *time.Time `json:"invited_at,omitempty"`
 }
 
 // SigningRequest is a document sent to one or more signers.
@@ -129,6 +136,7 @@ type SigningRequest struct {
 	Assurance      string          `json:"assurance"`
 	ConsentVersion string          `json:"consent_version"`
 	Locale         string          `json:"locale"`
+	InviteByEmail  bool            `json:"invite_by_email"`
 	ExpiresAt      time.Time       `json:"expires_at"`
 	Document       Document        `json:"document"`
 	Signers        []Signer        `json:"signers"`
@@ -225,7 +233,14 @@ type Error struct {
 	// Code is a stable machine-readable code such as "invalid_state".
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Hint suggests a fix for common mistakes; empty when there is none.
+	Hint string `json:"hint,omitempty"`
 }
 
 // Error implements the error interface.
-func (e *Error) Error() string { return e.Code + ": " + e.Message }
+func (e *Error) Error() string {
+	if e.Hint != "" {
+		return e.Code + ": " + e.Message + " (" + e.Hint + ")"
+	}
+	return e.Code + ": " + e.Message
+}

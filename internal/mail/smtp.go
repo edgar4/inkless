@@ -57,6 +57,15 @@ func ParseSMTP(raw, defaultFrom string) (*SMTP, error) {
 // Send delivers msg through the relay. The dial, and the whole exchange, end
 // at ctx's deadline, or after a minute when ctx has none.
 func (m *SMTP) Send(ctx context.Context, msg Message) error {
+	return m.session(ctx, func(c *smtp.Client) error { return m.deliver(c, msg) })
+}
+
+// Check connects, secures and authenticates to the relay without sending.
+func (m *SMTP) Check(ctx context.Context) error {
+	return m.session(ctx, m.hello)
+}
+
+func (m *SMTP) session(ctx context.Context, fn func(*smtp.Client) error) error {
 	conn, err := m.dial(ctx)
 	if err != nil {
 		return fmt.Errorf("mail: connect to relay: %w", err)
@@ -75,8 +84,8 @@ func (m *SMTP) Send(ctx context.Context, msg Message) error {
 		return fmt.Errorf("mail: smtp greeting: %w", err)
 	}
 	defer func() { _ = c.Close() }()
-	if deliverErr := m.deliver(c, msg); deliverErr != nil {
-		return deliverErr
+	if ferr := fn(c); ferr != nil {
+		return ferr
 	}
 	if err = c.Quit(); err != nil {
 		return fmt.Errorf("mail: quit: %w", err)
@@ -92,7 +101,7 @@ func (m *SMTP) dial(ctx context.Context) (net.Conn, error) {
 	return d.DialContext(ctx, "tcp", m.addr) //nolint:wrapcheck // wrapped by Send
 }
 
-func (m *SMTP) deliver(c *smtp.Client, msg Message) error {
+func (m *SMTP) hello(c *smtp.Client) error {
 	var err error
 	secure := m.implicitTLS
 	if ok, _ := c.Extension("STARTTLS"); ok && !secure {
@@ -108,6 +117,14 @@ func (m *SMTP) deliver(c *smtp.Client, msg Message) error {
 		if err = c.Auth(m.auth); err != nil {
 			return fmt.Errorf("mail: auth: %w", err)
 		}
+	}
+	return nil
+}
+
+func (m *SMTP) deliver(c *smtp.Client, msg Message) error {
+	err := m.hello(c)
+	if err != nil {
+		return err
 	}
 	if err = c.Mail(m.from); err != nil {
 		return fmt.Errorf("mail: sender rejected: %w", err)

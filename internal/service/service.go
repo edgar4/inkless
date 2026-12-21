@@ -41,6 +41,9 @@ const (
 	CodeAttempts = 5
 	// CodeSends is the number of codes that can be sent per session.
 	CodeSends = 3
+	// DefaultExpiry is how long a request stays open when it sets no
+	// expires_at.
+	DefaultExpiry = 30 * 24 * time.Hour
 	// MaxSigners is the largest number of signers on one request.
 	MaxSigners = 10
 	// WebhookWindow is how long a webhook delivery is retried before it

@@ -140,8 +140,22 @@ func encode(resp any) (contentType string, body []byte, err error) {
 	return "application/json", body, nil
 }
 
+var hints = map[string]string{
+	"unauthorized":             "Send the app's API key as Authorization: Bearer KEY. inkless dev saves one in .inkless/dev.env.",
+	"idempotency_key_required": "Send an Idempotency-Key header: a new random value for each operation, and the same value when you retry it.",
+	"idempotency_key_reused":   "This Idempotency-Key was used for a different request. Use a new key for a new operation.",
+	"unsupported_media_type":   "Send one PDF with Content-Type: application/pdf, or several as multipart/form-data parts named pdf.",
+	"document_digest_mismatch": "Set X-Expected-SHA256 to the hex SHA-256 of the exact bytes you send.",
+	"pdf_encrypted":            "Remove the PDF's password and upload it again.",
+	"pdf_signed":               "Upload the PDF from before it was signed. Inkless can't add signatures to a signed PDF.",
+	"signer_not_ready":         "Check the signer's state. With sequential routing, earlier signers must finish first; a signer who signed or declined can't start again.",
+	"assertion_email_mismatch": "Use the signer's email from the request in the assertion.",
+	"return_url_not_allowed":   "Use an origin registered for the app. To add one, run inkless apps update with an -origin flag for every origin the app should keep.",
+	"artifacts_not_ready":      "Wait for the request.completed webhook, or poll the request until artifacts_ready is true.",
+}
+
 func errBody(e *service.Error) []byte {
-	b, _ := json.Marshal(map[string]client.Error{"error": {Code: e.Code, Message: e.Message}})
+	b, _ := json.Marshal(map[string]client.Error{"error": {Code: e.Code, Message: e.Message, Hint: hints[e.Code]}})
 	return b
 }
 

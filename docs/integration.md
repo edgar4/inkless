@@ -2,19 +2,47 @@
 
 Your app decides who can sign and sends them to Inkless. Inkless shows the PDF, records each person's decision and tells your app when the files are ready.
 
-Start with the [two-person demo](index.md#try-signing-a-lease) or follow along with the [Go example](https://github.com/edgar4/inkless/blob/main/examples/client/main.go). For the exact fields and responses, see the [API reference](https://github.com/edgar4/inkless/blob/main/api/openapi.yaml).
+Start with the [quick start](quickstart.md) or follow along with the [Go example](https://github.com/edgar4/inkless/blob/main/examples/client/main.go). For the exact fields and responses, see the [API reference](https://github.com/edgar4/inkless/blob/main/api/openapi.yaml).
 
 ## Setup
 
-Start `inkless serve` in one terminal. In development, look there for email codes. In a second terminal, register your app. Replace the two addresses with your app's origin and the URL where it receives updates.
+In development, `inkless dev` creates an app for you and saves its ID, API key and webhook secret in `.inkless/dev.env`. Its flags `-origin` and `-webhook-url` set your app's origin and the URL where it receives updates. They default to `http://localhost:3000` and no webhooks.
+
+On any other server, register your app. Replace the two addresses with your app's origin and the URL where it receives updates.
 
 ```bash
-inkless apps create -name "My App (dev)" -origin http://localhost:3000 -webhook-url http://localhost:3000/hooks/inkless
+inkless apps create -name "My App" -origin https://app.example.test -webhook-url https://app.example.test/hooks/inkless
 ```
 
 Save the app ID, API key and webhook secret. Inkless shows them only once. Use the API key as a bearer token. Give each new POST operation its own [idempotency key](#idempotency) so you can retry it safely.
 
 To change credentials later, `apps rotate-key` replaces the API key immediately. With `apps rotate-secret -overlap 24h`, Inkless signs updates with every unexpired secret. You have a day to switch your receiver to the new one.
+
+## Match your brand
+
+Signers should feel they never left your app. Each app has its own name, logo, colors, font and corner style, and Inkless uses them on every signing page, including the first one. Without these settings, the pages use a neutral blue-and-grey look.
+
+```bash
+inkless apps update -logo logo.svg -color "#2d6a4f" -background "#f3f1ea" -text "#1d2b24" \
+  -font "Source Sans 3, Helvetica Neue" -radius 4 APP_ID
+```
+
+![The same signing step with the default look, a light brand and a dark brand](assets/screenshots/themes.png)
+
+| Flag | Sets | Default |
+| --- | --- | --- |
+| `-logo FILE` | PNG, JPEG, WebP or SVG up to 64 KB, shown in the header instead of the app name. Pass `-logo ""` to remove it. | App name |
+| `-color` | Buttons, links and focus rings | `#1f4e79` |
+| `-background` | Page background | `#f4f5f7` |
+| `-surface` | Cards and the header | `#ffffff` |
+| `-text` | Text | `#1b1b1b` |
+| `-font` | Up to five font families, tried before the system font. Inkless doesn't load web fonts, so name fonts your signers have or that fall back well. | System font |
+| `-radius` | Corner radius from 0 to 24 pixels | `8` |
+| `-powered-by=false` | Removes the "Secured by Inkless" line from the footer | Shown |
+
+Inkless checks contrast when you change colors. Text must reach 4.5:1 on the background and surface, and the brand color 3:1 on the surface, so signers can always read the consent text. Button text switches between white and near-black to stay readable.
+
+Run Inkless on your own subdomain, such as `sign.example.com`, so the address matches too. See the [production guide](production.md).
 
 <a id="default-email-code-flow"></a>
 
@@ -28,11 +56,13 @@ For a lease with an appendix, send both files as `pdf` parts of a `multipart/for
 
 ### 2. Choose who signs and when
 
-Send the document ID to `POST /v1/signing-requests`. Give each signer a stable `ref`, a `name`, an `email` address and an `order`. Set `routing` to `parallel` if anyone can go first, or `sequential` if the landlord must sign before the tenant. Set a deadline with `expires_at`. Use `external_ref` and `metadata` for your own records.
+Send the document ID to `POST /v1/signing-requests`. Give each signer a stable `ref`, a `name` and an `email` address. Anyone can sign first unless you set `routing` to `sequential`; then signers go in list order, or by `order` if you set it. The request expires after 30 days unless you set `expires_at`. Use `external_ref` and `metadata` for your own records.
 
 Choose [signature locations](#placing-signatures) and [how to verify signers](#reuse-a-verified-login-and-review) when you create the request. When you're ready, call `POST /v1/signing-requests/{id}/issue`. To correct an issued request, revoke it and create another.
 
 ### 3. Open a signing session
+
+To have Inkless email the signers instead, see [Email signers their links](#email-signers-their-links) and skip this step.
 
 When a signer is `ready` or `viewed` and logged in to your app, call `POST /v1/signing-requests/{id}/signers/{ref}/sessions`.
 
@@ -57,6 +87,18 @@ Wait for `request.completed`. Call `GET /v1/signing-requests/{id}/artifacts/{nam
 Each signer can open 10 links per request. Unopened links don't count. At the limit Inkless returns `429 too_many_sessions`. Ten wrong codes across sessions lock the signer out of that request (`423 signer_locked`).
 
 The counts for sessions, codes sent and wrong guesses reset 24 hours after the last counted activity. To start over sooner, revoke the request and issue a new one.
+
+## Email signers their links
+
+Set `"invite_by_email": true` when you create the request. Inkless then emails each signer a link when it's their turn: everyone at once for parallel requests, one at a time for sequential ones. Your app doesn't create sessions. `invited_at` on each signer shows when the email went out.
+
+- The link works until the signer finishes or the request ends. It works on more than one device. Opening it doesn't use it up, so mail scanners are harmless.
+- The signer still confirms their email with a code before they can read and sign.
+- After signing, the signer sees a confirmation page. There's no app to return to.
+- The evidence records the assertion method `email_invitation`, so it shows that the signer arrived through the email.
+- Requires the default `email_code` assurance.
+
+In development, the email's link appears in the terminal or in Mailpit.
 
 ## Placing signatures
 
@@ -107,6 +149,8 @@ Inkless sends a POST to your webhook URL whenever a request changes. Events arri
 3. If a number is missing, call `GET /v1/signing-requests/{id}`. Save the current state and `sequence` together.
 4. Return a 2xx response promptly. Inkless retries anything else, including redirects, for 72 hours. The wait starts at 10 seconds and doubles up to six hours. Check `GET /v1/webhook-deliveries?state=failed` for deliveries that ran out of retries.
 
+Each event carries the whole request as of that event, so the simplest safe receiver saves it only when its `sequence` is higher than the saved one. Duplicates and late arrivals then change nothing. [`examples/receiver`](https://github.com/edgar4/inkless/tree/main/examples/receiver) does this in SQLite, catches up on missed updates and saves the files of completed requests outside the webhook handler. Run it next to `inkless dev -webhook-url http://localhost:3001/webhooks`.
+
 <a id="reconciliation"></a>
 
 ## Catch up on missed updates
@@ -120,22 +164,39 @@ Start the next poll a little earlier, for example five minutes before that time.
 This short example skips error handling. Check each error before using the result. See the [complete Go example](https://github.com/edgar4/inkless/blob/main/examples/client/main.go) for a working webhook receiver.
 
 ```go
-c := client.New("https://sign.example.test", apiKey)
-doc, err := c.UploadDocument(ctx, pdf, client.IdempotencyKey())
-r, err := c.CreateSigningRequest(ctx, client.CreateSigningRequest{
-	DocumentID: doc.ID, Routing: client.RoutingParallel, ExpiresAt: time.Now().Add(7 * 24 * time.Hour),
-	Signers: []client.SignerInput{{Ref: "buyer", Name: "Synthetic Buyer", Email: "buyer@example.test", Order: 1}},
-}, client.IdempotencyKey())
-r, err = c.Issue(ctx, r.ID, client.IdempotencyKey())
+c := client.FromEnv()
+r, err := c.StartSigning(ctx, pdf, client.CreateSigningRequest{
+	InviteByEmail: true,
+	Signers:       []client.SignerInput{{Ref: "buyer", Name: "Synthetic Buyer", Email: "buyer@example.test"}},
+}, "contract-1042-v1")
+r, err = c.WaitForArtifacts(ctx, r.ID, 0)
+final, err := c.Artifact(ctx, r.ID, "final.pdf")
 ```
 
-If your app might restart during a request, save each key with its operation. Methods return `nil` on error. For API errors, inspect `Status`, `Code` and `Message` on `*client.Error`.
+`StartSigning` uploads, creates and issues in one call. It derives a key for each step from the key you pass. Calling it again within 24 hours with the same key and the same inputs, for example after a crash, finishes the job without creating a second request. Use a key that names this signing operation, such as a contract ID with a version, and save it with your record. `WaitForArtifacts` polls until the files are ready and returns `client.ErrRequestEnded` if the request is declined, expires or is revoked. In a server, prefer webhooks to waiting.
+
+`client.FromEnv` reads `INKLESS_API_URL` and `INKLESS_API_KEY`, falling back to `.inkless/dev.env` and `http://127.0.0.1:8080`. In production, set both variables or use `client.New(url, key)`.
+
+If your app might restart during a request, save each key with its operation. Methods return `nil` on error, except `WaitForArtifacts`, which also returns the last request it read, if any. For API errors, inspect `Status`, `Code` and `Message` on `*client.Error`. For common mistakes, such as a missing idempotency key or a return URL on an unregistered origin, `Hint` suggests a fix. The HTTP API returns it as `error.hint`.
+
+## TypeScript client
+
+[`@inkless/client`](https://github.com/edgar4/inkless/tree/main/clients/typescript) works the same way in Node.js 20 or later. It has no runtime dependencies, and its types come from the OpenAPI description.
+
+```ts
+const inkless = Inkless.fromEnv();
+const r = await inkless.startSigning(pdf, { signers: [buyer], invite_by_email: true }, "contract-1042-v1");
+await inkless.waitForArtifacts(r.id);
+const final = await inkless.artifact(r.id, "final.pdf");
+```
+
+Errors are `InklessError` with `status`, `code` and `hint`. `waitForArtifacts` throws `RequestEndedError` if the request ends without being completed, and accepts an `AbortSignal`. `verifyWebhook(secrets, req.headers, rawBody)` checks a webhook and returns the event.
 
 <a id="cli"></a>
 
 ## Use the command line
 
-To check a request from a terminal, set `INKLESS_API_KEY` and point `INKLESS_API_URL` at your server. It defaults to `http://127.0.0.1:8080`. These commands print JSON. The last one **revokes the request**.
+To check a request from a terminal, set `INKLESS_API_KEY` and point `INKLESS_API_URL` at your server. Next to `inkless dev`, both come from `.inkless/dev.env`. These commands print JSON. The last one **revokes the request**.
 
 ```bash
 inkless api get REQUEST_ID
@@ -158,6 +219,19 @@ To keep the files on your computer, use [offline verification](verification.md) 
 ## Upgrade notes
 
 Check your current version before upgrading. The notes below cover changes in behavior. All existing endpoints, fields and event names stayed in place.
+
+### v0.5.0
+
+- `inkless dev` starts a development server with an app and a sample document, and needs no configuration. The `api` and `apps` commands and `client.FromEnv` read its settings. See the [quick start](quickstart.md).
+- [`invite_by_email`](#email-signers-their-links) lets Inkless email signers their links. Signers now have `invited_at`, and requests have `invite_by_email`.
+- `routing` defaults to `parallel` and `expires_at` to 30 days from now. Requests that set them behave as before.
+- The Go client adds `StartSigning`, `WaitForArtifacts` and `FromEnv`. Errors for common mistakes include a `hint`. A [TypeScript client](#typescript-client) does the same in Node.js.
+- `GET /readyz` checks the database and document store for load balancers. `inkless doctor` checks the whole setup. The Docker health check now calls `/readyz`.
+- The [deployment templates](production.md#7-run) run Inkless with SQLite or PostgreSQL behind Caddy, with backup and restore scripts. [`examples/receiver`](#webhooks) is a webhook receiver for production.
+- Webhooks that were queued behind another event of the same request now go out in the same run instead of one every two seconds.
+- Apps can [match your brand](#match-your-brand) with a logo, colors, font and corner radius. The start page now uses the app's look and the request's language.
+- The signing pages have a light header instead of a solid brand-colored bar. The footer no longer names Inkless in its first line. A "Secured by Inkless" line follows unless you set `-powered-by=false`.
+- `apps create` and color changes in `apps update` reject colors with too little contrast. Other updates to an existing app still work.
 
 ### v0.4.0
 

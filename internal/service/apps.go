@@ -19,6 +19,7 @@ var brandColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 type ApplicationSettings struct {
 	Name           string
 	BrandColor     string
+	Theme          Theme
 	WebhookURL     string
 	AllowedOrigins []string
 }
@@ -31,12 +32,15 @@ type Credentials struct {
 	WebhookSecret string `json:"webhook_secret,omitempty"`
 }
 
-func (a ApplicationSettings) validate() error {
+func (a *ApplicationSettings) validate() error {
 	if a.Name == "" || len(a.Name) > 200 {
 		return errf(422, "invalid_request", "name must be 1-200 characters")
 	}
 	if a.BrandColor != "" && !brandColor.MatchString(a.BrandColor) {
 		return errf(422, "invalid_request", "brand color must be #rrggbb")
+	}
+	if err := a.Theme.validate(); err != nil {
+		return err
 	}
 	if a.WebhookURL != "" {
 		if u, err := url.Parse(a.WebhookURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
@@ -56,15 +60,22 @@ func newAPIKey() string { return "ink_" + token() }
 func newWebhookSecret() string { return "whsec_" + base64.StdEncoding.EncodeToString(randBytes(24)) }
 
 // CreateApplication registers an API client and returns its secrets once.
-func (s *Service) CreateApplication(ctx context.Context, a ApplicationSettings) (*Credentials, error) {
+func (s *Service) CreateApplication(ctx context.Context, a *ApplicationSettings) (*Credentials, error) {
 	if err := a.validate(); err != nil {
 		return nil, err
+	}
+	if err := checkContrast(ThemeColors(a.BrandColor, &a.Theme)); err != nil {
+		return nil, err
+	}
+	theme, terr := encodeTheme(&a.Theme)
+	if terr != nil {
+		return nil, terr
 	}
 	c := &Credentials{ApplicationID: newID("app"), APIKey: newAPIKey(), WebhookSecret: newWebhookSecret()}
 	now := s.now()
 	err := s.tx(ctx, func(x storage.Tx) error {
 		if err := x.InsertApplication(ctx, storage.Application{
-			ID: c.ApplicationID, Name: a.Name, BrandColor: a.BrandColor,
+			ID: c.ApplicationID, Name: a.Name, BrandColor: a.BrandColor, Theme: theme,
 			WebhookURL: a.WebhookURL, AllowedOrigins: a.AllowedOrigins, CreatedAt: now,
 		}); err != nil {
 			return err
@@ -99,10 +110,22 @@ func (s *Service) UpdateApplication(ctx context.Context, id string, edit func(*A
 		if err != nil {
 			return err
 		}
-		set := ApplicationSettings{a.Name, a.BrandColor, a.WebhookURL, a.AllowedOrigins}
+		theme, terr := decodeTheme(a.Theme)
+		if terr != nil {
+			return terr
+		}
+		set := ApplicationSettings{Name: a.Name, BrandColor: a.BrandColor, Theme: theme, WebhookURL: a.WebhookURL, AllowedOrigins: a.AllowedOrigins}
 		edit(&set)
 		if err := set.validate(); err != nil {
 			return err
+		}
+		if colors := ThemeColors(set.BrandColor, &set.Theme); colors != ThemeColors(a.BrandColor, &theme) {
+			if err := checkContrast(colors); err != nil {
+				return err
+			}
+		}
+		if a.Theme, terr = encodeTheme(&set.Theme); terr != nil {
+			return terr
 		}
 		a.Name, a.BrandColor, a.WebhookURL, a.AllowedOrigins = set.Name, set.BrandColor, set.WebhookURL, set.AllowedOrigins
 		return x.UpdateApplication(ctx, *a)
@@ -246,4 +269,35 @@ func (s *Service) FailedDeliveries(ctx context.Context, app string) ([]client.We
 
 func (s *Service) pruneIdempotency(ctx context.Context) error {
 	return s.tx(ctx, func(x storage.Tx) error { return x.PruneIdempotency(ctx, s.now().Add(-24*time.Hour)) })
+}
+
+// Setting returns a stored setting.
+func (s *Service) Setting(ctx context.Context, name string) (string, error) {
+	var v []byte
+	err := s.tx(ctx, func(x storage.Tx) error {
+		var err error
+		v, err = x.Setting(ctx, name)
+		return err
+	})
+	return string(v), err
+}
+
+// PutSetting stores a setting, replacing any existing value.
+func (s *Service) PutSetting(ctx context.Context, name, value string) error {
+	return s.tx(ctx, func(x storage.Tx) error { return x.PutSetting(ctx, name, []byte(value)) })
+}
+
+// WebhookSecret returns the application's newest unexpired webhook secret.
+func (s *Service) WebhookSecret(ctx context.Context, id string) (string, error) {
+	var newest storage.WebhookSecret
+	err := s.tx(ctx, func(x storage.Tx) error {
+		all, err := x.WebhookSecrets(ctx, id, s.now())
+		for _, w := range all {
+			if w.CreatedAt.After(newest.CreatedAt) {
+				newest = w
+			}
+		}
+		return err
+	})
+	return newest.Secret, err
 }

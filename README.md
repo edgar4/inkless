@@ -3,16 +3,42 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/edgar4/inkless.svg)](https://pkg.go.dev/github.com/edgar4/inkless)
 [![ci](https://github.com/edgar4/inkless/actions/workflows/ci.yml/badge.svg)](https://github.com/edgar4/inkless/actions/workflows/ci.yml)
 
-Inkless lets people sign PDFs from your app. You run it on your own server and keep the signed documents. If you ever take the server offline, you can still check whether a document has changed since it was signed.
+**Open-source e-signatures that look like your product.** Add PDF signing to your app, run it on your own server and keep every signed document. Signers see your logo, colors and fonts, not someone else's brand.
 
-[Documentation](https://edgar4.github.io/inkless/) · [Signing flow diagram](docs/architecture.md#how-the-parts-fit-together)
+[Documentation](https://edgar4.github.io/inkless/) · [Quick start](#quick-start) · [Signing flow diagram](docs/architecture.md#how-the-parts-fit-together)
+
+![A tenant signing a lease on a Harbor & Pine Lettings page, with the company's logo, green buttons and serif font](docs/assets/screenshots/signing-page.png)
+
+## Quick start
+
+```bash
+go install github.com/edgar4/inkless/cmd/inkless@latest
+inkless dev
+```
+
+Or run `docker run --rm -p 127.0.0.1:8080:8080 -v inkless:/data ghcr.io/edgar4/inkless:v0.5.0 dev`.
+
+There's nothing to configure. `inkless dev` creates an app for you, saves its API key in `.inkless/dev.env` and prints a link to sign a sample lease. Email codes appear in the terminal. It uses test keys, so keep it for development.
+
+The [quick start guide](docs/quickstart.md) then shows you how to send your own PDF and sign from your app.
+
+## Why Inkless
+
+- **Your brand.** Give each app its own logo, colors, font and corner style. Signing pages work on phones and tablets, and people can sign with a finger. [See the options](docs/integration.md#match-your-brand).
+- **Your server, your files.** Run one Go binary or the Docker image. Store data in SQLite, PostgreSQL or MySQL and documents on disk or in S3. You pay no per-document fees, and documents stay on your servers.
+- **Proof you can check later.** Every finished PDF is sealed and timestamped and comes with an evidence package. Anyone with the verification files can check it offline, even after your server is gone.
+- **A small API.** Upload a PDF, name the signers and let Inkless email them, or send them from your app. Every other setting has a sensible default. Use the [Go client](https://pkg.go.dev/github.com/edgar4/inkless/client) or call the [HTTP API](api/openapi.yaml) from any language.
+
+The same signing step with the default look, a light brand and a dark brand:
+
+![Signing pages for three apps: the default look, a light green brand and a dark brand](docs/assets/screenshots/themes.png)
 
 ## How signing works
 
 Imagine a landlord and a tenant signing a lease.
 
 1. Your app sends Inkless the lease and both people's names and email addresses. You can have them sign in order or let either person go first.
-2. Each person follows a link from your app, enters a code they receive by email and opens the full lease. They can sign or decline.
+2. Each person follows a link from your app or from an email Inkless sends. They enter a code they receive by email and open the full lease. They can sign or decline.
 3. Once both have signed, Inkless adds a signing summary, seals the PDF and gets a timestamp. Your app can download two files.
 
 | File | What's inside |
@@ -20,51 +46,32 @@ Imagine a landlord and a tenant signing a lease.
 | `final.pdf` | The lease with a summary showing who signed and when. |
 | `evidence.zip` | The signed PDF and a record of how each person was verified, what they agreed to and when they signed. |
 
+In the finished lease, each signature sits on its line, and the summary page lists who signed, when and how they were verified.
+
+<img src="docs/assets/screenshots/signed-pdf.png" width="560" alt="The signed lease with both signatures on their lines, followed by the signing summary page">
+
 People can draw their signature with a mouse, pen or finger. If you [choose where signatures go](docs/integration.md#placing-signatures), each person draws once and Inkless fills in all their spots. Otherwise, drawing is optional.
 
 If your app already verifies people and shows them the full PDF, you can [reuse those steps](docs/integration.md#reuse-a-verified-login-and-review).
 
-## Try it locally
-
-You’ll need Git and Go 1.27 or later.
-
-```bash
-git clone https://github.com/edgar4/inkless.git
-cd inkless
-go run ./examples/e2e -out tmp/demo
-```
-
-The example plays both the landlord and the tenant, then checks the signed files. When you see `artifacts verified`, open `tmp/demo/final.pdf` to see the result. The demo uses test data and needs no email account or separate server.
-
 ## Connect your app
 
-[Download Inkless](https://github.com/edgar4/inkless/releases) or install it with Go.
+1. Upload the PDF with `POST /v1/documents`.
+2. Create a request with the signers' names and email addresses, then issue it.
+3. Set `"invite_by_email": true` and Inkless emails each signer a link. Or, if signers log in to your app, create a signing session and send them to it.
+4. When the request completes, download `final.pdf` and `evidence.zip`.
+
+Use the [Go client](client) or the [TypeScript client](clients/typescript), or call the HTTP API directly. The [Go example](examples/client/main.go) and the [curl example](examples/curl/send.sh) run against `inkless dev` without any setup. The [webhook receiver](examples/receiver/main.go) shows the production pattern: durable, safe with duplicates and late events, and catching up on missed ones. The [integration guide](docs/integration.md) covers retries, webhooks and where signatures go.
+
+Make the signing pages match your product. Every setting is optional, and anything you leave out keeps a clean default.
 
 ```bash
-go install github.com/edgar4/inkless/cmd/inkless@latest
+inkless apps update -logo logo.svg -color "#2d6a4f" -font "Inter, Helvetica Neue" -radius 6
 ```
 
-Start the development server.
-
-```bash
-inkless serve
-```
-
-It listens at `http://127.0.0.1:8080`, uses SQLite and prints email codes in the terminal. It uses test keys, so keep it for development.
-
-In another terminal, register your app. Replace the sample addresses with your app's address and the URL where it receives updates.
-
-```bash
-inkless apps create -name "My App" -origin http://localhost:3000 -webhook-url http://localhost:3000/hooks
-```
-
-Save the app ID, API key and webhook secret. Inkless shows them only once.
-
-Follow the [integration guide](docs/integration.md) to upload a PDF, create signing links and download the finished files. You can use the [Go client](examples/client/main.go) or call the [HTTP API](api/openapi.yaml) from any language.
+Without an app ID, the command changes the app `inkless dev` created.
 
 To sign several PDFs together, upload them in order or combine them locally with `inkless merge -out lease.pdf agreement.pdf appendix.pdf`.
-
-Prefer Docker? Run `docker compose up` from the repository. Open [Mailpit](http://localhost:8025) to read test emails.
 
 ## Check a signed document offline
 
@@ -83,10 +90,11 @@ Inkless seals the PDF. The signing record shows how each person was verified and
 
 ## Run Inkless on your own server
 
-The [production guide](docs/production.md) walks you through HTTPS, email delivery, signing keys and timestamps. You can keep documents on disk or use S3, and choose SQLite, PostgreSQL or MySQL.
+The [production guide](docs/production.md) walks you through HTTPS, email delivery, signing keys and timestamps. You can keep documents on disk or use S3, and choose SQLite, PostgreSQL or MySQL. The [deployment templates](deploy) run Inkless behind Caddy with one `docker compose up`, and `inkless doctor` checks every part of the setup.
 
 - [Run the published Docker image](docs/operations.md#docker)
-- [Configure storage, backups and retention](docs/operations.md)
+- [Back up and restore](docs/operations.md#back-up-and-restore), tested in CI by a recovery drill
+- [Configure storage and retention](docs/operations.md)
 - [Set up and rotate signing keys](docs/key-management.md)
 - [See how the PAdES seal works](docs/adr/0007-strict-pades.md) and [explore the evidence package](docs/evidence-format.md)
 - [Explore the architecture](docs/architecture.md) and [design decisions](docs/adr)

@@ -7,9 +7,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/edgar4/inkless/client"
 	"github.com/edgar4/inkless/internal/service"
 	"github.com/edgar4/inkless/storage"
 )
@@ -32,7 +34,9 @@ func closeStore(st storage.Store, err error) error {
 
 func runApps(sub string, args []string, stdout, stderr io.Writer) (err error) {
 	fs := newFlagSet("apps "+sub, stderr)
-	var name, color, webhook string
+	var name, color, webhook, background, surface, text, font, logo string
+	var radius int
+	var poweredBy bool
 	var overlap time.Duration
 	var origins multi
 	positional := 0
@@ -40,6 +44,13 @@ func runApps(sub string, args []string, stdout, stderr io.Writer) (err error) {
 	case "create", "update":
 		fs.StringVar(&name, "name", "", "")
 		fs.StringVar(&color, "color", "", "")
+		fs.StringVar(&background, "background", "", "")
+		fs.StringVar(&surface, "surface", "", "")
+		fs.StringVar(&text, "text", "", "")
+		fs.StringVar(&font, "font", "", "")
+		fs.IntVar(&radius, "radius", 0, "")
+		fs.StringVar(&logo, "logo", "", "")
+		fs.BoolVar(&poweredBy, "powered-by", true, "")
 		fs.StringVar(&webhook, "webhook-url", "", "")
 		fs.Var(&origins, "origin", "")
 		if sub == "update" {
@@ -54,17 +65,43 @@ func runApps(sub string, args []string, stdout, stderr io.Writer) (err error) {
 	default:
 		return errUsage
 	}
-	if perr := parseFlags(fs, args, positional); perr != nil {
-		return perr
+	if perr := fs.Parse(args); perr != nil || fs.NArg() > positional {
+		return errUsage
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	id := fs.Arg(0)
 	if positional == 1 && id == "" {
+		id = client.Getenv("INKLESS_APP_ID")
+	}
+	if positional == 1 && id == "" {
 		return usageError("apps " + sub + " needs one application id")
 	}
+	var logoBytes []byte
+	if logo != "" {
+		if logoBytes, err = os.ReadFile(logo); err != nil { //nolint:gosec // G304: the operator names the logo file
+			return fmt.Errorf("read logo: %w", err)
+		}
+	}
+	theme := func(a *service.ApplicationSettings) {
+		a.BrandColor = pick(set["color"], color, a.BrandColor)
+		t := &a.Theme
+		t.Background = pick(set["background"], background, t.Background)
+		t.Surface = pick(set["surface"], surface, t.Surface)
+		t.Text = pick(set["text"], text, t.Text)
+		t.Font = pick(set["font"], font, t.Font)
+		if set["radius"] {
+			t.Radius = &radius
+		}
+		if set["logo"] {
+			t.Logo = logoBytes
+		}
+		if set["powered-by"] {
+			t.HidePoweredBy = !poweredBy
+		}
+	}
 	ctx := context.Background()
-	st, err := openStore(ctx)
+	st, err := openStoreAt(ctx, databaseURL())
 	if err != nil {
 		return err
 	}
@@ -72,7 +109,9 @@ func runApps(sub string, args []string, stdout, stderr io.Writer) (err error) {
 	s := service.New(st, service.Config{})
 	switch sub {
 	case "create":
-		c, cerr := s.CreateApplication(ctx, service.ApplicationSettings{Name: name, BrandColor: color, WebhookURL: webhook, AllowedOrigins: origins})
+		a := service.ApplicationSettings{Name: name, WebhookURL: webhook, AllowedOrigins: origins}
+		theme(&a)
+		c, cerr := s.CreateApplication(ctx, &a)
 		if cerr != nil {
 			return cerr
 		}
@@ -82,7 +121,8 @@ func runApps(sub string, args []string, stdout, stderr io.Writer) (err error) {
 		if lerr != nil {
 			return lerr
 		}
-		for _, a := range apps {
+		for i := range apps {
+			a := &apps[i]
 			if _, err = fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", a.ID, a.Name, a.WebhookURL, strings.Join(a.AllowedOrigins, ",")); err != nil {
 				return fmt.Errorf("write list: %w", err)
 			}
@@ -93,9 +133,7 @@ func runApps(sub string, args []string, stdout, stderr io.Writer) (err error) {
 			if set["name"] {
 				a.Name = name
 			}
-			if set["color"] {
-				a.BrandColor = color
-			}
+			theme(a)
 			if set["webhook-url"] {
 				a.WebhookURL = webhook
 			}
@@ -115,4 +153,11 @@ func runApps(sub string, args []string, stdout, stderr io.Writer) (err error) {
 		return rerr
 	}
 	return printJSON(stdout, c)
+}
+
+func pick(set bool, v, old string) string {
+	if set {
+		return v
+	}
+	return old
 }

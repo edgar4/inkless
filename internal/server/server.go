@@ -39,6 +39,19 @@ func Handler(s *service.Service, o Options) http.Handler {
 	httpapi.Register(mux, s, o.MaxPDF)
 	ceremony.Register(mux, s, o.Ceremony)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		status := http.StatusOK
+		body := "ok\n"
+		for _, c := range s.Ready(r.Context()) {
+			if c.Status == service.CheckFail {
+				s.Logger().ErrorContext(r.Context(), "not ready", "check", c.Name, "err", c.Detail)
+				status, body = http.StatusServiceUnavailable, "not ready: "+c.Name+"\n"
+			}
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	})
 	if o.DevTSA != nil {
 		mux.Handle("POST /dev/tsa", devpki.TSAHandler(*o.DevTSA, time.Now))
 	}

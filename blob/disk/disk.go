@@ -126,6 +126,9 @@ func (s *store) Get(_ context.Context, key string) ([]byte, error) {
 	}
 	f, err := os.Open(filepath.Join(s.root, key)) //nolint:gosec // key is validated as sha256/<hex>
 	if errors.Is(err, fs.ErrNotExist) {
+		if _, serr := os.Stat(filepath.Join(s.root, "sha256")); serr != nil {
+			return nil, fmt.Errorf("disk: the store's directory is gone: %w", serr)
+		}
 		return nil, blob.ErrNotFound
 	}
 	if err != nil {

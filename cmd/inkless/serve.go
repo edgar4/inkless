@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -126,11 +127,20 @@ func isLocalURL(raw string) bool {
 	return h == "localhost" || h == "127.0.0.1" || h == "::1" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".test")
 }
 
-func runServe(stderr io.Writer) (err error) {
+func runServe(stderr io.Writer, dev *devMode) (err error) {
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
+	if dev != nil {
+		log = slog.New(slog.NewTextHandler(stderr, nil))
+		_ = os.Setenv("INKLESS_DEV", "true")
+	}
 	c, err := loadConfig()
 	if err != nil {
 		return err
+	}
+	if dev != nil {
+		if perr := dev.prepare(&c); perr != nil {
+			return perr
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -139,46 +149,15 @@ func runServe(stderr io.Writer) (err error) {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer func() { err = closeStore(st, err) }()
-	blobs, err := blob.Open(ctx, c.blobs)
+	s, opts, err := build(ctx, &c, st, log)
 	if err != nil {
-		return fmt.Errorf("INKLESS_BLOB_URL: %w", err)
+		return err
 	}
-
-	var keys *signer.Keys
-	if c.dev() {
-		keys, err = signer.Dev(ctx, st)
-	} else {
-		var k crypto.Signer
-		if k, err = signer.OpenKey(ctx, c.key); err == nil {
-			keys, err = signer.Production(ctx, st, k)
+	if dev != nil {
+		if derr := dev.start(ctx, &c, s); derr != nil {
+			return derr
 		}
 	}
-	if err != nil {
-		return fmt.Errorf("keys: %w", err)
-	}
-	secret, err := signer.Secret(ctx, st)
-	if err != nil {
-		return fmt.Errorf("server secret: %w", err)
-	}
-	var mailer mail.Mailer = mail.Log{Logger: log}
-	if c.smtp != "" {
-		u, _ := url.Parse(c.public)
-		relay, perr := mail.ParseSMTP(c.smtp, "inkless@"+u.Hostname())
-		if perr != nil {
-			return fmt.Errorf("INKLESS_SMTP_URL: %w", perr)
-		}
-		relay.AllowPlaintext = c.dev()
-		mailer = relay
-	}
-	opts := server.Options{Ceremony: ceremony.Options{Secure: strings.HasPrefix(c.public, "https://"), TrustProxy: c.trustProxy}}
-	if c.tsa == "" {
-		host, port, _ := net.SplitHostPort(c.addr)
-		if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
-			host = "127.0.0.1"
-		}
-		c.tsa, opts.DevTSA = "http://"+net.JoinHostPort(host, port)+"/dev/tsa", keys.DevTSA
-	}
-	s := service.New(st, service.Config{BaseURL: c.public, Blobs: blobs, Secret: secret, Keys: keys, Logger: log, TSAURL: c.tsa, Mailer: mailer, Development: c.dev(), WebhookPrivate: c.webhookPrivate})
 	srv := &http.Server{
 		Addr:              c.addr,
 		Handler:           server.Handler(s, opts),
@@ -218,8 +197,59 @@ func runServe(stderr io.Writer) (err error) {
 	return nil
 }
 
+// build opens what the service needs from c: document store, keys, secret
+// and mailer.
+func build(ctx context.Context, c *config, st storage.Store, log *slog.Logger) (*service.Service, server.Options, error) {
+	opts := server.Options{Ceremony: ceremony.Options{Secure: strings.HasPrefix(c.public, "https://"), TrustProxy: c.trustProxy}}
+	blobs, err := blob.Open(ctx, c.blobs)
+	if err != nil {
+		return nil, opts, fmt.Errorf("INKLESS_BLOB_URL: %w", err)
+	}
+	var keys *signer.Keys
+	if c.dev() {
+		keys, err = signer.Dev(ctx, st)
+	} else {
+		var k crypto.Signer
+		if k, err = signer.OpenKey(ctx, c.key); err == nil {
+			keys, err = signer.Production(ctx, st, k)
+		}
+	}
+	if err != nil {
+		return nil, opts, fmt.Errorf("keys: %w", err)
+	}
+	secret, err := signer.Secret(ctx, st)
+	if err != nil {
+		return nil, opts, fmt.Errorf("server secret: %w", err)
+	}
+	var mailer mail.Mailer = mail.Log{Logger: log}
+	if c.smtp != "" {
+		u, _ := url.Parse(c.public)
+		relay, perr := mail.ParseSMTP(c.smtp, "inkless@"+u.Hostname())
+		if perr != nil {
+			return nil, opts, fmt.Errorf("INKLESS_SMTP_URL: %w", perr)
+		}
+		relay.AllowPlaintext = c.dev()
+		mailer = relay
+	}
+	if c.tsa == "" {
+		host, port, _ := net.SplitHostPort(c.addr)
+		if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+			host = "127.0.0.1"
+		}
+		c.tsa, opts.DevTSA = "http://"+net.JoinHostPort(host, port)+"/dev/tsa", keys.DevTSA
+	}
+	return service.New(st, service.Config{
+		BaseURL: c.public, Blobs: blobs, Secret: secret, Keys: keys, Logger: log, TSAURL: c.tsa, Mailer: mailer,
+		Development: c.dev(), WebhookPrivate: c.webhookPrivate,
+	}), opts, nil
+}
+
 func openStore(ctx context.Context) (storage.Store, error) {
-	st, err := storage.Open(ctx, os.Getenv("INKLESS_DATABASE_URL"))
+	return openStoreAt(ctx, os.Getenv("INKLESS_DATABASE_URL"))
+}
+
+func openStoreAt(ctx context.Context, dbURL string) (storage.Store, error) {
+	st, err := storage.Open(ctx, dbURL)
 	if err != nil {
 		return nil, fmt.Errorf("open store: %w", err)
 	}
@@ -237,7 +267,7 @@ func runHealthcheck() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort("127.0.0.1", port)+"/healthz", http.NoBody) //nolint:gosec // loopback URL; only the port comes from the operator
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort("127.0.0.1", port)+"/readyz", http.NoBody) //nolint:gosec // loopback URL; only the port comes from the operator
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)
 	}
@@ -250,4 +280,20 @@ func runHealthcheck() error {
 		return fmt.Errorf("healthcheck: status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// databaseURL lets commands find the database inkless dev created.
+func databaseURL() string {
+	if v := os.Getenv("INKLESS_DATABASE_URL"); v != "" {
+		return v
+	}
+	if dev := filepath.Join(devDir, "dev.db"); fileExists(dev) {
+		return "sqlite:" + dev
+	}
+	return ""
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }
