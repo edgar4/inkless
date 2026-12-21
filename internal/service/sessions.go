@@ -29,6 +29,19 @@ var (
 
 // CreateSession returns a one-use link for an authenticated signer.
 func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assertion json.RawMessage, returnURL string) (*client.Session, error) {
+	if returnURL == "" {
+		return nil, errf(422, "return_url_not_allowed", "return_url must be an absolute http(s) URL without fragment")
+	}
+	var a client.Assertion
+	if json.Unmarshal(assertion, &a) == nil && strings.EqualFold(strings.TrimSpace(a.Method), InviteMethod) {
+		return nil, errf(422, "invalid_request", "assertion method %q is reserved for emailed invitations", InviteMethod)
+	}
+	return s.createSession(ctx, app, id, ref, assertion, returnURL)
+}
+
+// createSession is CreateSession; an empty returnURL leaves the signer on
+// the finished page.
+func (s *Service) createSession(ctx context.Context, app, id, ref string, assertion json.RawMessage, returnURL string) (*client.Session, error) {
 	var a client.Assertion
 	if err := json.Unmarshal(assertion, &a); err != nil || a.Subject == "" || a.Email == "" || a.Method == "" || a.AuthenticatedAt.IsZero() {
 		return nil, errf(422, "invalid_request", "assertion needs subject, email, method and authenticated_at")
@@ -37,7 +50,7 @@ func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assert
 		return nil, errf(422, "invalid_request", "assertion authenticated_at is in the future")
 	}
 	u, err := url.Parse(returnURL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Fragment != "" || u.User != nil {
+	if returnURL != "" && (err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Fragment != "" || u.User != nil) {
 		return nil, errf(422, "return_url_not_allowed", "return_url must be an absolute http(s) URL without fragment")
 	}
 	compact, err := json.Marshal(assertion)
@@ -47,7 +60,7 @@ func (s *Service) CreateSession(ctx context.Context, app, id, ref string, assert
 	tok := token()
 	out := &client.Session{}
 	err = s.withRequest(ctx, app, id, func(t *rtx) error {
-		if !slices.Contains(t.app.AllowedOrigins, u.Scheme+"://"+u.Host) {
+		if returnURL != "" && !slices.Contains(t.app.AllowedOrigins, u.Scheme+"://"+u.Host) {
 			return errf(422, "return_url_not_allowed", "return_url origin is not allowed for this application")
 		}
 		if !t.open() {
@@ -750,7 +763,7 @@ func (t *rtx) allSigned() bool {
 
 func returnWith(raw, requestID, outcome string) string {
 	u, err := url.Parse(raw)
-	if err != nil {
+	if raw == "" || err != nil {
 		return ""
 	}
 	q := u.Query()

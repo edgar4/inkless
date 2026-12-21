@@ -78,7 +78,7 @@ Events use the same names as the API (`request.issued`, `signer.ready`, `signer.
 
 In v2, `drawing` is optional. Each stroke is a nonempty array of integer `[x,y]` points measured from the top left of a 720 × 216 pad. Coordinates include both endpoints. At most 1,024 points are allowed in total and at least one stroke must move. Inkless omits the field for an empty pad. Anyone with the package can read the strokes. The seal covers the rendered mark in the PDF, and the event hash chain covers the coordinates.
 
-Inkless saves `assertion` exactly as the app sent it. Check `challenge.method` to see which verification method actually succeeded.
+Inkless saves `assertion` exactly as the app sent it. When a signer opens an emailed invitation, Inkless writes the assertion itself with `method` `email_invitation`, the signer's email as `subject` and `authenticated_at` set to when they opened the link. Check `challenge.method` to see which verification method actually succeeded.
 
 ### Hash chain
 

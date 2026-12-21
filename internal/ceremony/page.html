@@ -22,7 +22,7 @@
 {{else if .LinkNonce}}
   <div class="card">
     <p>{{.T.start_intro}}</p>
-    <form method="post" action="/s/{{.Token}}">
+    <form method="post" action="{{.Action}}">
       <input type="hidden" name="nonce" value="{{.LinkNonce}}">
       <p><button type="submit">{{.T.start}}</button></p>
     </form>

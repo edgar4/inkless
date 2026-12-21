@@ -58,6 +58,7 @@ func (s *Service) jobs() []job {
 		}},
 		{"finalize", s.finalizePending},
 		{"webhooks", s.DeliverWebhooks},
+		{"invites", s.SendInvites},
 	}
 }
 

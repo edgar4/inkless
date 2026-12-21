@@ -45,6 +45,8 @@ Inkless checks that it's the signer's turn and that the email in the app's state
 
 Default links last 10 minutes. A link for `app_session` lasts two minutes. Keep it out of email and logs. A trusted login lasts at most 30 minutes from the original login.
 
+With `invite_by_email`, Inkless emails a link that lasts until the signer finishes or the request ends. It carries a keyed hash (HMAC) of the request and signer, so it can't be guessed or pointed at another signer. Anyone who gets the email can open it, but they still need a code sent to the same inbox, and each opening counts toward the 10 opened links. The evidence records the method `email_invitation`, so nobody can mistake it for a login to the app.
+
 A six-digit code goes to the signer's address, works once in that session and expires after 10 minutes. Inkless stores a keyed hash (HMAC). It allows five attempts and three sends per session. A mail failure doesn't count as a send. Across sessions, each signer has 10 opened links, 10 sends and 10 failed attempts per request. Ten wrong guesses lock the signer out. Counters reset after 24 hours without counted activity.
 
 ### Someone swaps a PDF or signs while you revoke

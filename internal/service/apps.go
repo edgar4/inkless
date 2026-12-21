@@ -270,3 +270,34 @@ func (s *Service) FailedDeliveries(ctx context.Context, app string) ([]client.We
 func (s *Service) pruneIdempotency(ctx context.Context) error {
 	return s.tx(ctx, func(x storage.Tx) error { return x.PruneIdempotency(ctx, s.now().Add(-24*time.Hour)) })
 }
+
+// Setting returns a stored setting.
+func (s *Service) Setting(ctx context.Context, name string) (string, error) {
+	var v []byte
+	err := s.tx(ctx, func(x storage.Tx) error {
+		var err error
+		v, err = x.Setting(ctx, name)
+		return err
+	})
+	return string(v), err
+}
+
+// PutSetting stores a setting, replacing any existing value.
+func (s *Service) PutSetting(ctx context.Context, name, value string) error {
+	return s.tx(ctx, func(x storage.Tx) error { return x.PutSetting(ctx, name, []byte(value)) })
+}
+
+// WebhookSecret returns the application's newest unexpired webhook secret.
+func (s *Service) WebhookSecret(ctx context.Context, id string) (string, error) {
+	var newest storage.WebhookSecret
+	err := s.tx(ctx, func(x storage.Tx) error {
+		all, err := x.WebhookSecrets(ctx, id, s.now())
+		for _, w := range all {
+			if w.CreatedAt.After(newest.CreatedAt) {
+				newest = w
+			}
+		}
+		return err
+	})
+	return newest.Secret, err
+}

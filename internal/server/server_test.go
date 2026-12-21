@@ -25,6 +25,7 @@ import (
 	"github.com/edgar4/inkless/internal/fixture"
 	"github.com/edgar4/inkless/internal/service"
 	"github.com/edgar4/inkless/internal/testenv"
+	"github.com/edgar4/inkless/storage"
 	"github.com/edgar4/inkless/verify"
 )
 
@@ -75,6 +76,7 @@ func TestAcceptance(t *testing.T) {
 				{"SessionCap", testSessionCap},
 				{"ResponseHeaders", testResponseHeaders},
 				{"CeremonyPolicy", testCeremonyPolicy},
+				{"Invitation", testInvitation},
 			} {
 				t.Run(tc.name, tc.fn)
 			}
@@ -1033,4 +1035,95 @@ func testAppSession(t *testing.T) {
 	if report.Result != verify.Passed || !strings.Contains(details, "verified login") || strings.Contains(details, "attempt") {
 		t.Fatalf("unexpected evidence: %v", report)
 	}
+}
+
+func testInvitation(t *testing.T) {
+	ctx := context.Background()
+	c, _ := newApp(t, "")
+	n := seq.Add(1)
+	doc, err := c.UploadDocument(ctx, fixture.SyntheticPDF("Synthetic agreement", t.Name(), fmt.Sprint(n)), client.IdempotencyKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := fmt.Sprintf("a-%d@example.test", n), fmt.Sprintf("b-%d@example.test", n)
+	r, err := c.CreateSigningRequest(ctx, client.CreateSigningRequest{
+		DocumentID: doc.ID, Routing: "sequential", InviteByEmail: true,
+		Signers: []client.SignerInput{{Ref: "a", Name: "Signer A", Email: a}, {Ref: "b", Name: "Signer B", Email: b}},
+	}, client.IdempotencyKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.InviteByEmail || r.ExpiresAt.Before(env.Clock.Now().Add(29*24*time.Hour)) {
+		t.Fatalf("defaults: invite %v, expires %v", r.InviteByEmail, r.ExpiresAt)
+	}
+	if _, err = c.Issue(ctx, r.ID, client.IdempotencyKey()); err != nil {
+		t.Fatal(err)
+	}
+	link := waitInvite(t, a)
+	if env.Mailer.LastInvite(b) != "" {
+		t.Fatal("the second signer was invited before their turn")
+	}
+	if resp, gerr := testenv.NewBrowser(env.URL).Get(link + "x"); gerr != nil || resp.Status != http.StatusGone {
+		t.Fatalf("tampered link: %v %v", resp, gerr)
+	}
+	if _, err = testenv.NewBrowser(env.URL).Open(link); err != nil {
+		t.Fatal(err)
+	}
+	br := testenv.NewBrowser(env.URL)
+	if resp, rerr := br.Ready(link, env.Mailer, a); rerr != nil || resp.Status != http.StatusOK {
+		t.Fatalf("a second device must be able to use the link: %v %v", resp, rerr)
+	}
+	if resp, serr := br.Sign(); serr != nil || resp.Status != http.StatusSeeOther {
+		t.Fatalf("sign: %v %v", resp, serr)
+	}
+	if strings.Contains(br.Page(), `class="continue"`) {
+		t.Fatal("an invitation has no app to return to")
+	}
+	if resp, oerr := testenv.NewBrowser(env.URL).Open(link); oerr != nil || resp.Status < 400 {
+		t.Fatalf("a used invitation must stop working: %v %v", resp, oerr)
+	}
+	waitInvite(t, b)
+	var got *client.SigningRequest
+	for range 200 {
+		if got, err = c.GetSigningRequest(ctx, r.ID); err == nil && got.Signers[1].InvitedAt != nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if err != nil || got.Signers[0].InvitedAt == nil || got.Signers[1].InvitedAt == nil {
+		t.Fatalf("invited_at: %+v %v", got, err)
+	}
+	var evs []storage.Event
+	if err = env.Store.Tx(ctx, func(x storage.Tx) error { evs, err = x.Events(ctx, r.ID); return err }); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range evs {
+		if e.Type == client.EventSignerSigned && !strings.Contains(string(e.Raw), `"method":"`+service.InviteMethod+`"`) {
+			t.Fatalf("evidence must record the invitation: %s", e.Raw)
+		}
+	}
+	if _, err = c.CreateSession(ctx, r.ID, "b", client.CreateSession{
+		Assertion: client.Assertion{Subject: "u", Email: b, Method: service.InviteMethod, AuthenticatedAt: time.Now()},
+		ReturnURL: origin + "/done",
+	}, client.IdempotencyKey()); err == nil {
+		t.Fatal("apps must not claim the invitation method")
+	}
+	if _, err = c.CreateSigningRequest(ctx, client.CreateSigningRequest{
+		DocumentID: doc.ID, InviteByEmail: true, Assurance: client.AssuranceAppSession, ConsentVersion: "v3",
+		Signers: []client.SignerInput{{Ref: "a", Name: "Signer A", Email: a}},
+	}, client.IdempotencyKey()); err == nil {
+		t.Fatal("invite_by_email must require email_code")
+	}
+}
+
+func waitInvite(t *testing.T, addr string) string {
+	t.Helper()
+	for range 200 {
+		if l := env.Mailer.LastInvite(addr); l != "" {
+			return l
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("no invitation for %s", addr)
+	return ""
 }

@@ -30,6 +30,7 @@ func Run(t *testing.T, open func(t *testing.T) storage.Store) {
 		{"Applications", testApplications},
 		{"Constraints", testConstraints},
 		{"Settings", testSettings},
+		{"Invites", testInvites},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := open(t)
@@ -536,6 +537,49 @@ func testSettings(t *testing.T, s storage.Store) {
 		b, _ := x.Setting(ctx, "list")
 		if string(a) != "one" || string(b) != "b" {
 			t.Errorf("%q %q", a, b)
+		}
+		return nil
+	})
+}
+
+func testInvites(t *testing.T, s storage.Store) {
+	ctx := t.Context()
+	id := seed(t, s, 1)[0]
+	due, later := t0.Add(time.Minute), t0.Add(time.Hour)
+	tx(ctx, t, s, func(x storage.Tx) error {
+		if refs, err := x.DueInvites(ctx, later, 10); err != nil || len(refs) != 0 {
+			t.Errorf("nothing queued: %v %v", refs, err)
+		}
+		if err := x.SetInvite(ctx, id, "a", nil, &due); err != nil {
+			return err
+		}
+		if err := x.SetInvite(ctx, id, "missing", nil, &due); err == nil {
+			t.Errorf("unknown signer: %v", err)
+		}
+		if refs, err := x.DueInvites(ctx, t0, 10); err != nil || len(refs) != 0 {
+			t.Errorf("not yet due: %v %v", refs, err)
+		}
+		refs, err := x.DueInvites(ctx, due, 10)
+		if err != nil || len(refs) != 1 || refs[0] != (storage.SignerRef{RequestID: id, Ref: "a"}) {
+			t.Errorf("due: %v %v", refs, err)
+		}
+		if ok, cerr := x.ClaimInvite(ctx, id, "a", due, later); cerr != nil || !ok {
+			t.Errorf("claim: %v %v", ok, cerr)
+		}
+		if ok, cerr := x.ClaimInvite(ctx, id, "a", due, later); cerr != nil || ok {
+			t.Errorf("second claim: %v %v", ok, cerr)
+		}
+		if serr := x.SetInvite(ctx, id, "a", &due, nil); serr != nil {
+			return serr
+		}
+		r, err := x.Request(ctx, id)
+		if err != nil {
+			return err
+		}
+		for _, sg := range r.Signers {
+			if sg.Ref == "a" && (sg.InvitedAt == nil || !sg.InvitedAt.Equal(due) || sg.InviteDueAt != nil) {
+				t.Errorf("signer a: %+v", sg)
+			}
 		}
 		return nil
 	})

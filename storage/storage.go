@@ -130,6 +130,14 @@ type Tx interface {
 	UpdateDelivery(ctx context.Context, d *Delivery, prevNextAttempt time.Time) error
 	FailedDeliveries(ctx context.Context, appID string, limit int) ([]Delivery, error)
 
+	// SetInvite writes a signer's InvitedAt and InviteDueAt.
+	SetInvite(ctx context.Context, requestID, ref string, invitedAt, dueAt *time.Time) error
+	// DueInvites returns signers whose InviteDueAt is not after now.
+	DueInvites(ctx context.Context, now time.Time, limit int) ([]SignerRef, error)
+	// ClaimInvite moves a due invitation's InviteDueAt to until, so other
+	// instances skip it while it is sent. It reports whether it was due.
+	ClaimInvite(ctx context.Context, requestID, ref string, now, until time.Time) (bool, error)
+
 	InsertSession(ctx context.Context, s *Session) error
 	SessionByToken(ctx context.Context, tokenHash []byte) (*Session, error)
 	SessionByBrowser(ctx context.Context, browserHash []byte) (*Session, error)
@@ -222,8 +230,12 @@ type Document struct {
 	CreatedAt time.Time
 }
 
+// SignerRef names one signer of a request.
+type SignerRef struct{ RequestID, Ref string }
+
 // Signer is a signer of a Request. UpdateRequest writes State, SignedAt,
-// DeclinedAt and DeclineReason; the other fields are fixed at insertion.
+// DeclinedAt and DeclineReason; SetInvite writes InvitedAt and InviteDueAt;
+// the other fields are fixed at insertion.
 type Signer struct {
 	// Ref is unique within its request.
 	Ref   string
@@ -235,6 +247,11 @@ type Signer struct {
 	SignedAt      *time.Time
 	DeclinedAt    *time.Time
 	DeclineReason string
+	// InvitedAt is when Inkless last emailed the signer a link.
+	InvitedAt *time.Time
+	// InviteDueAt is when an invitation email should be sent; nil when none
+	// is pending.
+	InviteDueAt *time.Time
 }
 
 // Request is a signing request with its signers.
@@ -248,7 +265,9 @@ type Request struct {
 	Assurance      string
 	ConsentVersion string
 	Locale         string
-	ExpiresAt      time.Time
+	// Invite makes Inkless email each signer a link when they become ready.
+	Invite    bool
+	ExpiresAt time.Time
 	// ExternalRef is the application's reference; empty when not given.
 	ExternalRef string
 	// Metadata is the application's JSON object, stored as given.

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -126,11 +127,20 @@ func isLocalURL(raw string) bool {
 	return h == "localhost" || h == "127.0.0.1" || h == "::1" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".test")
 }
 
-func runServe(stderr io.Writer) (err error) {
+func runServe(stderr io.Writer, dev *devMode) (err error) {
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
+	if dev != nil {
+		log = slog.New(slog.NewTextHandler(stderr, nil))
+		_ = os.Setenv("INKLESS_DEV", "true")
+	}
 	c, err := loadConfig()
 	if err != nil {
 		return err
+	}
+	if dev != nil {
+		if perr := dev.prepare(&c); perr != nil {
+			return perr
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -179,6 +189,11 @@ func runServe(stderr io.Writer) (err error) {
 		c.tsa, opts.DevTSA = "http://"+net.JoinHostPort(host, port)+"/dev/tsa", keys.DevTSA
 	}
 	s := service.New(st, service.Config{BaseURL: c.public, Blobs: blobs, Secret: secret, Keys: keys, Logger: log, TSAURL: c.tsa, Mailer: mailer, Development: c.dev(), WebhookPrivate: c.webhookPrivate})
+	if dev != nil {
+		if derr := dev.start(ctx, &c, s); derr != nil {
+			return derr
+		}
+	}
 	srv := &http.Server{
 		Addr:              c.addr,
 		Handler:           server.Handler(s, opts),
@@ -219,7 +234,11 @@ func runServe(stderr io.Writer) (err error) {
 }
 
 func openStore(ctx context.Context) (storage.Store, error) {
-	st, err := storage.Open(ctx, os.Getenv("INKLESS_DATABASE_URL"))
+	return openStoreAt(ctx, os.Getenv("INKLESS_DATABASE_URL"))
+}
+
+func openStoreAt(ctx context.Context, dbURL string) (storage.Store, error) {
+	st, err := storage.Open(ctx, dbURL)
 	if err != nil {
 		return nil, fmt.Errorf("open store: %w", err)
 	}
@@ -250,4 +269,20 @@ func runHealthcheck() error {
 		return fmt.Errorf("healthcheck: status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// databaseURL lets commands find the database inkless dev created.
+func databaseURL() string {
+	if v := os.Getenv("INKLESS_DATABASE_URL"); v != "" {
+		return v
+	}
+	if dev := filepath.Join(devDir, "dev.db"); fileExists(dev) {
+		return "sqlite:" + dev
+	}
+	return ""
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }

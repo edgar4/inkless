@@ -18,6 +18,7 @@ import (
 )
 
 const usage = `usage:
+  inkless dev [-origin URL]... [-webhook-url URL]
   inkless serve
   inkless version
   inkless healthcheck
@@ -25,11 +26,11 @@ const usage = `usage:
   inkless verify [-root T] [-keys FILE]... [-seal-ca FILE] [-tsa-ca FILE] [-json] FILE
   inkless apps create -name NAME [-origin URL]... [-webhook-url URL] [THEME FLAGS]
   inkless apps list
-  inkless apps update [-name N] [-origin URL]... [-webhook-url URL] [THEME FLAGS] APP_ID
+  inkless apps update [-name N] [-origin URL]... [-webhook-url URL] [THEME FLAGS] [APP_ID]
       THEME FLAGS: [-color #rrggbb] [-background #rrggbb] [-surface #rrggbb] [-text #rrggbb]
                    [-font "Family, Family"] [-radius 0-24] [-logo FILE] [-powered-by=false]
-  inkless apps rotate-key APP_ID
-  inkless apps rotate-secret [-overlap 24h] APP_ID
+  inkless apps rotate-key [APP_ID]
+  inkless apps rotate-secret [-overlap 24h] [APP_ID]
   inkless keys root -out root.key
   inkless keys add -root root.key -list keys.json -kid KID (-key URL | -public pub.pem) [-overlap 24h]
   inkless keys compromise -root root.key -list keys.json -kid KID [-at RFC3339]
@@ -43,9 +44,18 @@ const usage = `usage:
   inkless api revoke -reason TEXT REQUEST_ID
   inkless blobs gc [-older-than 24h] [-dry-run]
 
+dev runs a development server with a ready-made app and a sample document,
+keeping its data in .inkless/ unless INKLESS_DATABASE_URL or
+INKLESS_BLOB_URL say otherwise. -origin (default http://localhost:3000)
+sets where signers may return to; -webhook-url where events are sent. The
+app's settings are written to .inkless/dev.env, which the api and apps
+commands and the Go client read when the environment doesn't set them; an
+apps command without APP_ID uses its INKLESS_APP_ID.
+
 Configuration is read from the environment; see the README. serve, apps,
 keys publish|trust and blobs gc use INKLESS_DATABASE_URL (default
-sqlite:inkless.db); serve and blobs gc also use INKLESS_BLOB_URL.
+sqlite:inkless.db, or for apps .inkless/dev.db when it exists); serve and
+blobs gc also use INKLESS_BLOB_URL.
 api calls a running server at INKLESS_API_URL (default http://127.0.0.1:8080)
 with INKLESS_API_KEY and prints JSON.
 
@@ -114,7 +124,9 @@ func dispatch(args []string, stdout, stderr io.Writer) error {
 	case len(args) > 0 && args[0] == "verify":
 		return runVerify(args[1:], stdout, stderr)
 	case len(args) == 1 && args[0] == "serve":
-		return runServe(stderr)
+		return runServe(stderr, nil)
+	case len(args) > 0 && args[0] == "dev":
+		return runDev(args[1:], stdout, stderr)
 	case len(args) == 1 && args[0] == "version":
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
 			return fmt.Errorf("write version: %w", err)

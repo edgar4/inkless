@@ -55,6 +55,8 @@ func Register(mux *http.ServeMux, s *service.Service, opts Options) {
 	mux.HandleFunc("POST /handoff", u.open)
 	mux.HandleFunc("GET /s/{token}", u.start)
 	mux.HandleFunc("POST /s/{token}", u.open)
+	mux.HandleFunc("GET /i/{token}", u.start)
+	mux.HandleFunc("POST /i/{token}", u.open)
 	mux.HandleFunc("GET /c", u.show)
 	mux.HandleFunc("GET /c/style.css", u.style)
 	mux.HandleFunc("GET /c/logo", u.logo)
@@ -102,12 +104,16 @@ func secret(r *http.Request) string {
 
 func (u *ui) start(w http.ResponseWriter, r *http.Request) {
 	tok := r.PathValue("token")
-	c, err := u.s.PeekLink(r.Context(), tok)
+	peek := u.s.PeekLink
+	if invite(r) {
+		peek = u.s.PeekInvite
+	}
+	c, err := peek(r.Context(), tok)
 	if err != nil {
 		u.fail(w, r, "en", err)
 		return
 	}
-	u.render(w, http.StatusOK, view{Ceremony: c, T: texts(c.Locale), Token: tok, LinkNonce: u.s.LinkNonce(tok)})
+	u.render(w, http.StatusOK, view{Ceremony: c, T: texts(c.Locale), Action: r.URL.Path, LinkNonce: u.s.LinkNonce(tok)})
 }
 
 func (u *ui) open(w http.ResponseWriter, r *http.Request) {
@@ -120,7 +126,11 @@ func (u *ui) open(w http.ResponseWriter, r *http.Request) {
 		u.fail(w, r, "en", &service.Error{Status: 403, Code: "bad_nonce"})
 		return
 	}
-	sec, err := u.s.OpenSession(r.Context(), tok, u.ip(r), r.UserAgent())
+	openFn := u.s.OpenSession
+	if invite(r) {
+		openFn = u.s.OpenInvite
+	}
+	sec, err := openFn(r.Context(), tok, u.ip(r), r.UserAgent())
 	if err != nil {
 		u.fail(w, r, "en", err)
 		return
@@ -129,7 +139,7 @@ func (u *ui) open(w http.ResponseWriter, r *http.Request) {
 		Name: cookieName, Value: sec, Path: "/c", MaxAge: int(service.CeremonyTTL.Seconds()),
 		HttpOnly: true, Secure: u.opts.Secure, SameSite: http.SameSiteLaxMode,
 	})
-	if r.URL.Path == "/handoff" {
+	if r.URL.Path == "/handoff" || invite(r) {
 		if c, err := u.s.Ceremony(r.Context(), sec); err == nil && c.Open && c.Challenge == "none" {
 			if err := u.s.SendCode(r.Context(), sec); err != nil {
 				_ = u.s.Report(r.Context(), r.Pattern, err)
@@ -138,6 +148,8 @@ func (u *ui) open(w http.ResponseWriter, r *http.Request) {
 	}
 	http.Redirect(w, r, "/c", http.StatusSeeOther)
 }
+
+func invite(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/i/") }
 
 func (u *ui) branding(r *http.Request) *service.Branding {
 	if id := r.URL.Query().Get("app"); id != "" {
@@ -187,10 +199,10 @@ type view struct {
 	*service.Ceremony
 	T       map[string]string
 	Message string
-	// Token and LinkNonce are set on the page that asks before consuming a
+	// Action and LinkNonce are set on the page that asks before consuming a
 	// signing link.
-	Token, LinkNonce string
-	Handoff          bool
+	Action, LinkNonce string
+	Handoff           bool
 }
 
 func (u *ui) show(w http.ResponseWriter, r *http.Request) {

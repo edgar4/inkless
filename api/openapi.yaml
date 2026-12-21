@@ -618,7 +618,7 @@ components:
         height: { type: integer, minimum: 100, maximum: 10000 }
     CreateSigningRequest:
       type: object
-      required: [document_id, signers, routing, expires_at]
+      required: [document_id, signers]
       properties:
         document_id: { type: string, description: A document of this application. }
         signers:
@@ -626,11 +626,12 @@ components:
           minItems: 1
           maxItems: 10
           items: { $ref: "#/components/schemas/SignerInput" }
-        routing: { type: string, enum: [parallel, sequential] }
+        routing: { type: string, enum: [parallel, sequential], default: parallel }
         assurance: { type: string, enum: [email_code, app_session], default: email_code }
+        invite_by_email: { type: boolean, default: false, description: "Inkless emails each signer a signing link when it is their turn, so you don't create sessions. Requires `email_code`. The evidence records the assertion method `email_invitation`." }
         consent_version: { type: string, enum: [v1, v2, v3, v4], default: v1 }
         locale: { type: string, enum: [en, pt-PT], default: en, description: Language of the signing pages and consent text. }
-        expires_at: { type: string, format: date-time, description: In the future and within one year }
+        expires_at: { type: string, format: date-time, description: In the future and within one year. Defaults to 30 days from now. }
         external_ref: { type: string, maxLength: 256, description: Inkless returns your app's reference unchanged. }
         metadata:
           type: object
@@ -645,8 +646,7 @@ components:
         - document_id: doc_example
           signers:
             - { ref: signer-1, name: Alex Example, email: alex@example.test }
-          routing: parallel
-          expires_at: "2030-01-31T12:00:00Z"
+          invite_by_email: true
     Signer:
       type: object
       required: [ref, name, email, order, state]
@@ -659,6 +659,7 @@ components:
         signed_at: { type: string, format: date-time }
         declined_at: { type: string, format: date-time }
         decline_reason: { type: string }
+        invited_at: { type: string, format: date-time, description: When Inkless last emailed this signer an invitation. }
     SigningRequest:
       type: object
       required: [id, state, sequence, external_ref, metadata, routing, assurance, consent_version, locale, expires_at, document, signers, artifacts_ready, created_at, updated_at]
@@ -670,6 +671,7 @@ components:
         metadata: { type: object }
         routing: { type: string, enum: [parallel, sequential] }
         assurance: { type: string, enum: [email_code, app_session] }
+        invite_by_email: { type: boolean }
         consent_version: { type: string, enum: [v1, v2, v3, v4] }
         locale: { type: string, enum: [en, pt-PT] }
         expires_at: { type: string, format: date-time }

@@ -223,25 +223,36 @@ func (m *Mailer) Send(ctx context.Context, msg mail.Message) error {
 	return nil
 }
 
-var codeRE = regexp.MustCompile(`\b(\d{6})\b`)
+var (
+	codeRE = regexp.MustCompile(`\b(\d{6})\b`)
+	linkRE = regexp.MustCompile(`https?://\S+/i/\S+`)
+)
 
 // LastCode returns the most recent code mailed to addr, or "" if there is
 // none.
-func (m *Mailer) LastCode(addr string) string {
+func (m *Mailer) LastCode(addr string) string { return m.last(addr, codeRE) }
+
+// LastInvite returns the most recent invitation link mailed to addr, or ""
+// if there is none.
+func (m *Mailer) LastInvite(addr string) string { return m.last(addr, linkRE) }
+
+func (m *Mailer) last(addr string, re *regexp.Regexp) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.mailpit != "" {
-		return mailpitCode(m.mailpit, addr)
+		return mailpitFind(m.mailpit, addr, re)
 	}
 	for i := len(m.msgs) - 1; i >= 0; i-- {
 		if m.msgs[i].To == addr {
-			return codeRE.FindString(m.msgs[i].Text)
+			if v := re.FindString(m.msgs[i].Text); v != "" {
+				return v
+			}
 		}
 	}
 	return ""
 }
 
-func mailpitCode(api, addr string) string {
+func mailpitFind(api, addr string, re *regexp.Regexp) string {
 	var list struct{ Messages []struct{ ID string } }
 	if getJSON(api+"/api/v1/search?limit=1&query="+url.QueryEscape(`to:"`+addr+`"`), &list) != nil || len(list.Messages) == 0 {
 		return ""
@@ -250,7 +261,7 @@ func mailpitCode(api, addr string) string {
 	if getJSON(api+"/api/v1/message/"+url.PathEscape(list.Messages[0].ID), &msg) != nil {
 		return ""
 	}
-	return codeRE.FindString(msg.Text)
+	return re.FindString(msg.Text)
 }
 
 func getJSON(u string, v any) error {

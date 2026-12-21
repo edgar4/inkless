@@ -10,10 +10,10 @@ Set environment variables before starting `inkless serve`. There is no configura
 
 | Variable | Default | When to set it |
 |---|---|---|
-| `INKLESS_DATABASE_URL` | `sqlite:inkless.db` | `postgres://...` or `mysql://...` for more than one instance |
-| `INKLESS_BLOB_URL` | `file:blobs` (`/data/blobs` in the Docker image) | `s3://bucket[/prefix]?region=...` for more than one instance. Use `file:` for one instance |
+| `INKLESS_DATABASE_URL` | `sqlite:inkless.db` (`sqlite:.inkless/dev.db` for `inkless dev`) | `postgres://...` or `mysql://...` for more than one instance |
+| `INKLESS_BLOB_URL` | `file:blobs` (`/data/blobs` in the Docker image, `.inkless/blobs` for `inkless dev`) | `s3://bucket[/prefix]?region=...` for more than one instance. Use `file:` for one instance |
 | `INKLESS_ADDR` | `127.0.0.1:8080` locally, otherwise `:8080` | Choose the address and port the server listens on. |
-| `INKLESS_DEV` | `false` | Set to `true` to let a development container listen outside its own loopback address. |
+| `INKLESS_DEV` | `false` (`true` for `inkless dev`) | Set to `true` to let a development container listen outside its own loopback address. |
 | `INKLESS_WEBHOOK_PRIVATE` | `false` | `true` lets production webhooks reach private (10/8, 172.16/12, 192.168/16, fc00::/7) and shared (100.64/10) addresses, for receivers on an internal network |
 | `INKLESS_PUBLIC_URL` | `http://<listen host>:<port>` (`localhost` for an unspecified host) | required, `https://` |
 | `INKLESS_SIGNING_KEY` | unset: development keys | required: a P-256 key URL, `transit://host:8200/transit/seal`, `awskms:alias/inkless` or `file:/run/secrets/seal.key` ([key providers](key-management.md#key-providers)) |
@@ -25,7 +25,9 @@ Set environment variables before starting `inkless serve`. There is no configura
 
 With no `INKLESS_SIGNING_KEY` and a local public host (`localhost`, `127.0.0.1`, `::1`, `*.localhost` or `*.test`), Inkless runs in development mode. It saves test keys in the database on first start, serves a test timestamp authority at `/dev/tsa` and allows local webhook receivers.
 
-By default, the server listens only on this computer and writes email codes to the log with the recipient partly hidden. Set `INKLESS_SMTP_URL` to send mail instead. Development mode refuses a database that contains published production keys. Setting `INKLESS_DEV=true` only changes where a development server can listen.
+`inkless dev` takes the same settings but refuses to start outside development mode. On top of `serve`, it creates or reuses a dev app, writes its settings to `.inkless/dev.env` (readable only by you) and prints a sample signing link.
+
+By default, the server listens only on this computer and writes email codes and invitation links to the log with the recipient partly hidden. Set `INKLESS_SMTP_URL` to send mail instead. Development mode refuses a database that contains published production keys. Setting `INKLESS_DEV=true` only changes where a development server can listen.
 
 ### Email and AWS credentials
 
@@ -35,9 +37,9 @@ AWS KMS and S3 use the AWS SDK's usual credentials and region settings. You can 
 
 ### Which commands need database access?
 
-- `inkless apps` manages app registrations, keys and webhook secrets. Use `create`, `list`, `update`, `rotate-key` or `rotate-secret`.
+- `inkless apps` manages app registrations, keys and webhook secrets. Use `create`, `list`, `update`, `rotate-key` or `rotate-secret`. When `INKLESS_DATABASE_URL` is unset and `.inkless/dev.db` exists, it uses the `inkless dev` database, and a command without an app ID uses the dev app.
 - `inkless keys publish` and `inkless keys trust` also use `INKLESS_DATABASE_URL`. Like the app commands, they need no access to the document store.
-- [`inkless api`](integration.md#cli) calls a running server using `INKLESS_API_KEY` and `INKLESS_API_URL`. The default address is `http://127.0.0.1:8080`.
+- [`inkless api`](integration.md#cli) calls a running server using `INKLESS_API_KEY` and `INKLESS_API_URL`. Unset values come from `.inkless/dev.env`, and the address defaults to `http://127.0.0.1:8080`.
 
 Inkless creates its secret for hashing email codes on first start. Keep it with the rest of the database when you move or restore a server.
 
@@ -92,7 +94,7 @@ docker run -d --read-only --tmpfs /tmp -v inkless-data:/data -p 8080:8080 \
 
 ### Run locally with Docker Compose
 
-Run `docker compose up` from the repository. It saves SQLite and PDFs in a volume, drops all capabilities, uses a read-only root filesystem and exposes ports only on this machine.
+Run `docker compose up` from the repository. It runs [`inkless dev`](quickstart.md), so the logs show a sample signing link and the dev app's settings. It saves SQLite and PDFs in a volume, drops all capabilities, uses a read-only root filesystem and exposes ports only on this machine.
 
 Read test emails in [Mailpit](http://localhost:8025). SMTP listens on `127.0.0.1:1025`. Change `MAILPIT_PORT` or `MAILPIT_SMTP_PORT` if either port is busy. For additional services, choose a profile below.
 

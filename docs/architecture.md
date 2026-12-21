@@ -22,7 +22,7 @@ Inkless stores signing records in SQLite, PostgreSQL or MySQL. It signs the file
 ## Follow a signing request
 
 1. **Upload and issue.** `POST /v1/documents` checks and saves the PDF. `POST /v1/signing-requests` creates a draft. Calling `issue` fixes the document, signers and order. Inkless records each change and queues its webhook in one database transaction.
-2. **Open a session.** The app tells Inkless who logged in. Inkless gives that signer a single-use link. A cookie keeps the session in the browser that opened it.
+2. **Open a session.** The app tells Inkless who logged in. Inkless gives that signer a single-use link. If the request uses `invite_by_email`, a background job instead emails each signer a link when their turn comes, and opening it starts a session. A cookie keeps the session in the browser that opened it.
 3. **Review and decide.** By default, the signer enters an email code and opens the full PDF. An app can also [confirm a login and review](integration.md#reuse-a-verified-login-and-review). The signer can decline or agree and sign. Inkless checks the request, deadline, signing order and document digest before saving the decision.
 4. **Prepare the files.** The last signature sets the request to `completed`. A background job seals the PDF and builds the ZIP outside the transaction. Inkless waits for both files before sending `request.completed`.
 5. **Notify the app.** Workers deliver events in order for each request. Up to eight deliveries can run at once. A slow receiver won't delay sealing or expiry. A failed sealing job waits before retrying so later jobs can continue.
@@ -43,7 +43,7 @@ If you’re adding Inkless to an app, start with `client`. To check a package of
 | `storage/sqlstore` | Shared `database/sql` implementation used by the built-in drivers. |
 | `storage/sqlite`, `storage/postgres`, `storage/mysql` | Drivers, each with embedded migrations. |
 | `storage/storagetest` | Shared tests every driver must pass. |
-| `internal/service` | Requests, signing steps, events, webhooks, sealing and background jobs. |
+| `internal/service` | Requests, signing steps, events, webhooks, invitation emails, sealing and background jobs. |
 | `internal/httpapi` | API v1 handlers, authentication, idempotency. |
 | `internal/ceremony` | Hosted signing pages. |
 | `internal/server` | Assembles the HTTP handler. |
@@ -55,8 +55,8 @@ If you’re adding Inkless to an app, start with `client`. To check a package of
 | `internal/mail` | SMTP and development log mailers. |
 | `internal/devpki` | Synthetic keys, certificates and a test TSA for development and tests. |
 | `internal/fixture`, `internal/testenv` | Synthetic fixtures and an in-process service for tests. |
-| `cmd/inkless` | `serve`, `verify`, `merge`, `apps`, `keys`, `api`, `blobs`, `healthcheck`, `version`. |
-| `examples/client`, `examples/e2e` | An integration using only `client`; an in-process end-to-end run. |
+| `cmd/inkless` | `dev`, `serve`, `verify`, `merge`, `apps`, `keys`, `api`, `blobs`, `healthcheck`, `version`. |
+| `examples/client`, `examples/curl`, `examples/e2e` | An integration using only `client`; the same with curl; an in-process end-to-end run. |
 
 ## Dependency rules
 
@@ -84,7 +84,7 @@ SQLite allows one writer at a time. Run one server per SQLite file.
 
 Handle known errors by HTTP status and stable code (`client.Error`). Unexpected errors return `500 internal`. Look for the response's `X-Request-Id` in the JSON logs (`log/slog`) to find the route and outcome.
 
-Production logs leave out personal details, secrets, email codes and document contents. In development the default mailer logs codes with masked addresses.
+Production logs leave out personal details, secrets, email codes and document contents. In development the default mailer logs codes and invitation links with masked addresses.
 
 ## Further reading
 

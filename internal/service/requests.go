@@ -65,11 +65,20 @@ func (s *Service) CreateDocument(ctx context.Context, app string, body []byte, p
 func (s *Service) CreateRequest(ctx context.Context, app string, in *client.CreateSigningRequest) (*client.SigningRequest, error) {
 	now := s.now()
 	bad := func(f string, a ...any) error { return errf(422, "invalid_request", f, a...) }
+	if in.Routing == "" {
+		in.Routing = "parallel"
+	}
 	if in.Routing != "parallel" && in.Routing != "sequential" {
 		return nil, bad("routing must be parallel or sequential")
 	}
 	if in.Assurance == "" {
 		in.Assurance = AssuranceCode
+	}
+	if in.InviteByEmail && in.Assurance != AssuranceCode {
+		return nil, bad("invite_by_email requires the email_code assurance")
+	}
+	if in.ExpiresAt.IsZero() {
+		in.ExpiresAt = now.Add(DefaultExpiry)
 	}
 	if in.Assurance != AssuranceCode && in.Assurance != client.AssuranceAppSession {
 		return nil, bad("unknown assurance")
@@ -126,7 +135,7 @@ func (s *Service) CreateRequest(ctx context.Context, app string, in *client.Crea
 
 	r := &storage.Request{
 		ID: newID("req"), ApplicationID: app, DocumentID: in.DocumentID, State: client.StateDraft, Routing: in.Routing,
-		Assurance: in.Assurance, ConsentVersion: in.ConsentVersion, Locale: in.Locale, ExpiresAt: in.ExpiresAt.UTC().Truncate(time.Microsecond),
+		Assurance: in.Assurance, ConsentVersion: in.ConsentVersion, Locale: in.Locale, Invite: in.InviteByEmail, ExpiresAt: in.ExpiresAt.UTC().Truncate(time.Microsecond),
 		ExternalRef: in.ExternalRef, Metadata: in.Metadata, CreatedAt: now, UpdatedAt: now,
 	}
 	for _, sg := range in.Signers {
@@ -299,14 +308,14 @@ func loadView(ctx context.Context, x storage.Tx, app, id string) (*client.Signin
 func view(r *storage.Request, d *storage.Document, artifacts bool) *client.SigningRequest {
 	v := &client.SigningRequest{
 		ID: r.ID, State: r.State, Sequence: r.Sequence, ExternalRef: r.ExternalRef, Metadata: r.Metadata,
-		Routing: r.Routing, Assurance: r.Assurance, ConsentVersion: r.ConsentVersion, Locale: r.Locale, ExpiresAt: r.ExpiresAt,
+		Routing: r.Routing, Assurance: r.Assurance, ConsentVersion: r.ConsentVersion, Locale: r.Locale, InviteByEmail: r.Invite, ExpiresAt: r.ExpiresAt,
 		Document: client.Document{ID: d.ID, SHA256: d.SHA256, Size: d.Size, Pages: d.Pages}, RevokeReason: r.RevokeReason,
 		ArtifactsReady: artifacts, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, IssuedAt: r.IssuedAt, EndedAt: r.EndedAt,
 	}
 	for _, sg := range r.Signers {
 		v.Signers = append(v.Signers, client.Signer{
 			Ref: sg.Ref, Name: sg.Name, Email: sg.Email, Order: sg.Order, State: sg.State,
-			SignedAt: sg.SignedAt, DeclinedAt: sg.DeclinedAt, DeclineReason: sg.DeclineReason,
+			SignedAt: sg.SignedAt, DeclinedAt: sg.DeclinedAt, DeclineReason: sg.DeclineReason, InvitedAt: sg.InvitedAt,
 		})
 	}
 	return v
@@ -406,6 +415,11 @@ func (t *rtx) readyNext() error {
 		sg.State = client.SignerReady
 		if err := t.event(client.EventSignerReady, sg.Ref, nil); err != nil {
 			return err
+		}
+		if t.r.Invite {
+			if err := t.x.SetInvite(t.ctx, t.r.ID, sg.Ref, sg.InvitedAt, &t.now); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

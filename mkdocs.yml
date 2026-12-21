@@ -30,7 +30,9 @@ validation:
   links:
     anchors: warn
 nav:
-  - Get started: index.md
+  - Get started:
+      - Overview: index.md
+      - Quick start: quickstart.md
   - Build with Inkless:
       - Connect your app: integration.md
       - API reference: https://github.com/edgar4/inkless/blob/main/api/openapi.yaml

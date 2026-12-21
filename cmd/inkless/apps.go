@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/edgar4/inkless/client"
 	"github.com/edgar4/inkless/internal/service"
 	"github.com/edgar4/inkless/storage"
 )
@@ -64,12 +65,15 @@ func runApps(sub string, args []string, stdout, stderr io.Writer) (err error) {
 	default:
 		return errUsage
 	}
-	if perr := parseFlags(fs, args, positional); perr != nil {
-		return perr
+	if perr := fs.Parse(args); perr != nil || fs.NArg() > positional {
+		return errUsage
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	id := fs.Arg(0)
+	if positional == 1 && id == "" {
+		id = client.Getenv("INKLESS_APP_ID")
+	}
 	if positional == 1 && id == "" {
 		return usageError("apps " + sub + " needs one application id")
 	}
@@ -97,7 +101,7 @@ func runApps(sub string, args []string, stdout, stderr io.Writer) (err error) {
 		}
 	}
 	ctx := context.Background()
-	st, err := openStore(ctx)
+	st, err := openStoreAt(ctx, databaseURL())
 	if err != nil {
 		return err
 	}

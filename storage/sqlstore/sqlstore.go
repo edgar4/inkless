@@ -429,10 +429,10 @@ func (t *txn) DocumentContent(ctx context.Context, id string) ([]byte, error) {
 
 func (t *txn) InsertRequest(ctx context.Context, r *storage.Request) error {
 	r.Version = 1
-	if _, err := t.exec(ctx, `INSERT INTO signing_requests (id, application_id, document_id, state, routing, assurance, consent_version, locale,
+	if _, err := t.exec(ctx, `INSERT INTO signing_requests (id, application_id, document_id, state, routing, assurance, consent_version, locale, invite,
 		expires_at, external_ref, metadata, sequence, last_hash, revoke_reason, created_at, updated_at, issued_at, ended_at, version)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.ApplicationID, r.DocumentID, r.State, r.Routing, r.Assurance, r.ConsentVersion, r.Locale,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.ApplicationID, r.DocumentID, r.State, r.Routing, r.Assurance, r.ConsentVersion, r.Locale, boolInt(r.Invite),
 		us(r.ExpiresAt), r.ExternalRef, r.Metadata, r.Sequence, r.LastHash, r.RevokeReason, us(r.CreatedAt), us(r.UpdatedAt),
 		nus(r.IssuedAt), nus(r.EndedAt), r.Version); err != nil {
 		return err
@@ -450,27 +450,29 @@ func (t *txn) Request(ctx context.Context, id string) (*storage.Request, error) 
 	var r storage.Request
 	seen := false
 	_, err := queryAll(ctx, t, func(rows *sql.Rows) (struct{}, error) {
-		var expires, created, updated int64
-		var issued, ended, signed, declined, order sql.NullInt64
+		var expires, created, updated, invite int64
+		var issued, ended, signed, declined, order, invited, inviteDue sql.NullInt64
 		var ref, name, email, state, reason sql.NullString
 		if scanErr := rows.Scan(
-			&r.ID, &r.ApplicationID, &r.DocumentID, &r.State, &r.Routing, &r.Assurance, &r.ConsentVersion, &r.Locale, &expires, &r.ExternalRef,
+			&r.ID, &r.ApplicationID, &r.DocumentID, &r.State, &r.Routing, &r.Assurance, &r.ConsentVersion, &r.Locale, &invite, &expires, &r.ExternalRef,
 			&r.Metadata, &r.Sequence, &r.LastHash, &r.RevokeReason, &created, &updated, &issued, &ended, &r.Version,
-			&ref, &name, &email, &order, &state, &signed, &declined, &reason); scanErr != nil {
+			&ref, &name, &email, &order, &state, &signed, &declined, &reason, &invited, &inviteDue); scanErr != nil {
 			return struct{}{}, fmt.Errorf("scan: %w", scanErr)
 		}
 		seen = true
+		r.Invite = invite != 0
 		r.ExpiresAt, r.CreatedAt, r.UpdatedAt, r.IssuedAt, r.EndedAt = ut(expires), ut(created), ut(updated), nut(issued), nut(ended)
 		if ref.Valid {
 			r.Signers = append(r.Signers, storage.Signer{
 				Ref: ref.String, Name: name.String, Email: email.String, Order: int(order.Int64),
 				State: state.String, SignedAt: nut(signed), DeclinedAt: nut(declined), DeclineReason: reason.String,
+				InvitedAt: nut(invited), InviteDueAt: nut(inviteDue),
 			})
 		}
 		return struct{}{}, nil
-	}, `SELECT r.id, r.application_id, r.document_id, r.state, r.routing, r.assurance, r.consent_version, r.locale, r.expires_at, r.external_ref,
+	}, `SELECT r.id, r.application_id, r.document_id, r.state, r.routing, r.assurance, r.consent_version, r.locale, r.invite, r.expires_at, r.external_ref,
 		r.metadata, r.sequence, r.last_hash, r.revoke_reason, r.created_at, r.updated_at, r.issued_at, r.ended_at, r.version,
-		s.ref, s.name, s.email, s.ord, s.state, s.signed_at, s.declined_at, s.decline_reason
+		s.ref, s.name, s.email, s.ord, s.state, s.signed_at, s.declined_at, s.decline_reason, s.invited_at, s.invite_due_at
 		FROM signing_requests r LEFT JOIN signers s ON s.request_id = r.id WHERE r.id = ? ORDER BY s.ord, s.ref`, id)
 	if err != nil {
 		return nil, err
@@ -496,6 +498,34 @@ func (t *txn) UpdateRequest(ctx context.Context, r *storage.Request) error {
 		}
 	}
 	return nil
+}
+
+func (t *txn) SetInvite(ctx context.Context, requestID, ref string, invitedAt, dueAt *time.Time) error {
+	return one(t.exec(ctx, `UPDATE signers SET invited_at = ?, invite_due_at = ? WHERE request_id = ? AND ref = ?`,
+		nus(invitedAt), nus(dueAt), requestID, ref))
+}
+
+func (t *txn) DueInvites(ctx context.Context, now time.Time, limit int) ([]storage.SignerRef, error) {
+	return queryAll(ctx, t, func(r *sql.Rows) (storage.SignerRef, error) {
+		var s storage.SignerRef
+		if err := r.Scan(&s.RequestID, &s.Ref); err != nil {
+			return s, fmt.Errorf("scan: %w", err)
+		}
+		return s, nil
+	}, `SELECT request_id, ref FROM signers WHERE invite_due_at <= ? ORDER BY invite_due_at LIMIT ?`, us(now), limit)
+}
+
+func (t *txn) ClaimInvite(ctx context.Context, requestID, ref string, now, until time.Time) (bool, error) {
+	n, err := t.exec(ctx, `UPDATE signers SET invite_due_at = ? WHERE request_id = ? AND ref = ? AND invite_due_at <= ?`,
+		us(until), requestID, ref, us(now))
+	return n == 1, err
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func (t *txn) ListRequests(ctx context.Context, appID string, after time.Time, afterID string, limit int) ([]string, error) {
