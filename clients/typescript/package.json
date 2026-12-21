@@ -1,0 +1,23 @@
+{
+  "name": "@inkless/client",
+  "version": "0.5.0",
+  "description": "TypeScript client for Inkless, the self-hosted PDF e-signature service",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/edgar4/inkless.git", "directory": "clients/typescript" },
+  "type": "module",
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
+  "exports": { ".": { "types": "./dist/src/index.d.ts", "default": "./dist/src/index.js" } },
+  "files": ["dist/src"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "generate": "openapi-typescript ../../api/openapi.yaml -o src/schema.ts --default-non-nullable=false",
+    "build": "tsc",
+    "test": "tsc && node --test dist/test/"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "openapi-typescript": "^7.13.0",
+    "typescript": "^5.9.0"
+  }
+}

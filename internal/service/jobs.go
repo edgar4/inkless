@@ -155,7 +155,7 @@ func (s *Service) DeliverWebhooks(ctx context.Context) error {
 	for range 50 {
 		n, err := s.deliverBatch(ctx)
 		errs = append(errs, err)
-		if n == 0 || ctx.Err() != nil {
+		if n == 0 || err != nil || ctx.Err() != nil {
 			break
 		}
 	}
@@ -164,7 +164,8 @@ func (s *Service) DeliverWebhooks(ctx context.Context) error {
 
 // deliverBatch sends up to 20 due deliveries. Each is leased or rescheduled
 // as it is sent, so the next batch holds the events that were waiting behind
-// them.
+// them. DeliverWebhooks stops at the first batch with an error, so a failure
+// that leaves deliveries due is not retried at once.
 func (s *Service) deliverBatch(ctx context.Context) (int, error) {
 	var due []storage.Delivery
 	err := s.tx(ctx, func(x storage.Tx) error {

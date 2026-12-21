@@ -654,6 +654,7 @@ components:
         metadata:
           type: object
           description: Use up to 8 KiB. Inkless leaves v1 metadata alone. For v2 or v4 give each signer at least one signature field in `signature_fields`. Keep fields separate. Measure from the top left after rotation. Each page dimension is 10000 units.
+          additionalProperties: true
           properties:
             signature_fields:
               type: array
@@ -686,7 +687,7 @@ components:
         state: { type: string, enum: [draft, issued, partially_signed, completed, declined, expired, revoked] }
         sequence: { type: integer, description: Sequence of the latest event; 0 for drafts }
         external_ref: { type: string, description: Empty when not given. }
-        metadata: { type: object }
+        metadata: { type: object, additionalProperties: true }
         routing: { type: string, enum: [parallel, sequential] }
         assurance: { type: string, enum: [email_code, app_session] }
         invite_by_email: { type: boolean }

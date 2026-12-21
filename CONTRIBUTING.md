@@ -27,6 +27,12 @@ Changes in `storage/`, `internal/service/` or `internal/signer/` must pass `make
 
 If ports 1025 or 8025 are busy, run `make test-db MAILPIT_PORT=18025 MAILPIT_SMTP_PORT=11025`.
 
+### API, deployment and client changes
+
+After changing `api/openapi.yaml`, run `npm install && npm run generate && npm test` in `clients/typescript`. CI fails if the generated types are out of date.
+
+Changes in `deploy/` must pass `deploy/test/drill.sh sqlite` and `deploy/test/drill.sh postgres`. Build the image first with `make docker-build`. Each drill backs up, deletes every volume, restores and checks the documents are back.
+
 ### PDF seal changes
 
 Changes in `internal/seal/` must pass `make dss`. This runs EU DSS in Docker and can take a while the first time. CI also runs it weekly. It uses a development key by default. To test a real provider, set `INKLESS_TEST_SIGNING_KEY` to the key URL and supply `VAULT_TOKEN` for Transit.
