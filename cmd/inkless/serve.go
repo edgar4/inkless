@@ -149,46 +149,10 @@ func runServe(stderr io.Writer, dev *devMode) (err error) {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer func() { err = closeStore(st, err) }()
-	blobs, err := blob.Open(ctx, c.blobs)
+	s, opts, err := build(ctx, &c, st, log)
 	if err != nil {
-		return fmt.Errorf("INKLESS_BLOB_URL: %w", err)
+		return err
 	}
-
-	var keys *signer.Keys
-	if c.dev() {
-		keys, err = signer.Dev(ctx, st)
-	} else {
-		var k crypto.Signer
-		if k, err = signer.OpenKey(ctx, c.key); err == nil {
-			keys, err = signer.Production(ctx, st, k)
-		}
-	}
-	if err != nil {
-		return fmt.Errorf("keys: %w", err)
-	}
-	secret, err := signer.Secret(ctx, st)
-	if err != nil {
-		return fmt.Errorf("server secret: %w", err)
-	}
-	var mailer mail.Mailer = mail.Log{Logger: log}
-	if c.smtp != "" {
-		u, _ := url.Parse(c.public)
-		relay, perr := mail.ParseSMTP(c.smtp, "inkless@"+u.Hostname())
-		if perr != nil {
-			return fmt.Errorf("INKLESS_SMTP_URL: %w", perr)
-		}
-		relay.AllowPlaintext = c.dev()
-		mailer = relay
-	}
-	opts := server.Options{Ceremony: ceremony.Options{Secure: strings.HasPrefix(c.public, "https://"), TrustProxy: c.trustProxy}}
-	if c.tsa == "" {
-		host, port, _ := net.SplitHostPort(c.addr)
-		if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
-			host = "127.0.0.1"
-		}
-		c.tsa, opts.DevTSA = "http://"+net.JoinHostPort(host, port)+"/dev/tsa", keys.DevTSA
-	}
-	s := service.New(st, service.Config{BaseURL: c.public, Blobs: blobs, Secret: secret, Keys: keys, Logger: log, TSAURL: c.tsa, Mailer: mailer, Development: c.dev(), WebhookPrivate: c.webhookPrivate})
 	if dev != nil {
 		if derr := dev.start(ctx, &c, s); derr != nil {
 			return derr
@@ -233,6 +197,53 @@ func runServe(stderr io.Writer, dev *devMode) (err error) {
 	return nil
 }
 
+// build opens what the service needs from c: document store, keys, secret
+// and mailer.
+func build(ctx context.Context, c *config, st storage.Store, log *slog.Logger) (*service.Service, server.Options, error) {
+	opts := server.Options{Ceremony: ceremony.Options{Secure: strings.HasPrefix(c.public, "https://"), TrustProxy: c.trustProxy}}
+	blobs, err := blob.Open(ctx, c.blobs)
+	if err != nil {
+		return nil, opts, fmt.Errorf("INKLESS_BLOB_URL: %w", err)
+	}
+	var keys *signer.Keys
+	if c.dev() {
+		keys, err = signer.Dev(ctx, st)
+	} else {
+		var k crypto.Signer
+		if k, err = signer.OpenKey(ctx, c.key); err == nil {
+			keys, err = signer.Production(ctx, st, k)
+		}
+	}
+	if err != nil {
+		return nil, opts, fmt.Errorf("keys: %w", err)
+	}
+	secret, err := signer.Secret(ctx, st)
+	if err != nil {
+		return nil, opts, fmt.Errorf("server secret: %w", err)
+	}
+	var mailer mail.Mailer = mail.Log{Logger: log}
+	if c.smtp != "" {
+		u, _ := url.Parse(c.public)
+		relay, perr := mail.ParseSMTP(c.smtp, "inkless@"+u.Hostname())
+		if perr != nil {
+			return nil, opts, fmt.Errorf("INKLESS_SMTP_URL: %w", perr)
+		}
+		relay.AllowPlaintext = c.dev()
+		mailer = relay
+	}
+	if c.tsa == "" {
+		host, port, _ := net.SplitHostPort(c.addr)
+		if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+			host = "127.0.0.1"
+		}
+		c.tsa, opts.DevTSA = "http://"+net.JoinHostPort(host, port)+"/dev/tsa", keys.DevTSA
+	}
+	return service.New(st, service.Config{
+		BaseURL: c.public, Blobs: blobs, Secret: secret, Keys: keys, Logger: log, TSAURL: c.tsa, Mailer: mailer,
+		Development: c.dev(), WebhookPrivate: c.webhookPrivate,
+	}), opts, nil
+}
+
 func openStore(ctx context.Context) (storage.Store, error) {
 	return openStoreAt(ctx, os.Getenv("INKLESS_DATABASE_URL"))
 }
@@ -256,7 +267,7 @@ func runHealthcheck() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort("127.0.0.1", port)+"/healthz", http.NoBody) //nolint:gosec // loopback URL; only the port comes from the operator
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort("127.0.0.1", port)+"/readyz", http.NoBody) //nolint:gosec // loopback URL; only the port comes from the operator
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)
 	}

@@ -1,0 +1,25 @@
+# Adds PostgreSQL to compose.yaml. Set POSTGRES_PASSWORD in .env.
+services:
+  inkless:
+    environment:
+      INKLESS_DATABASE_URL: postgres://inkless:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/inkless?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: inkless
+      POSTGRES_DB: inkless
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "inkless"]
+      interval: 2s
+      retries: 30
+
+volumes:
+  pg:

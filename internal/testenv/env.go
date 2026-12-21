@@ -48,6 +48,8 @@ type Env struct {
 	// Clock is the service's clock. Advance it to move time forward
 	// without waiting.
 	Clock *Clock
+	// TSAURL is the local timestamp authority the service uses.
+	TSAURL string
 
 	srv, tsa *httptest.Server
 	cancel   func()
@@ -88,6 +90,7 @@ func StartWith(ctx context.Context, dbURL string, keys *signer.Keys, tsa devpki.
 	}
 	e := &Env{Mailer: &Mailer{}, Keys: keys, Store: st, Clock: &Clock{}, done: make(chan struct{}), blobDir: blobDir}
 	e.tsa = httptest.NewServer(devpki.TSAHandler(tsa, time.Now))
+	e.TSAURL = e.tsa.URL
 	e.srv = httptest.NewUnstartedServer(nil)
 	e.URL = "http://" + e.srv.Listener.Addr().String()
 	e.Service = service.New(st, service.Config{

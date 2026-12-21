@@ -56,6 +56,7 @@ var allowed = map[string][]string{
 	"cmd/inkless-fixture": {"internal/devpki", "internal/fixture"},
 	"examples/client":     {"client"},
 	"examples/curl":       {},
+	"examples/receiver":   {"client"},
 	"examples/e2e":        {"client", "internal/devpki", "internal/fixture", "internal/mail", "internal/service", "internal/signer", "internal/signer/transit", "internal/testenv", "verify"},
 }
 

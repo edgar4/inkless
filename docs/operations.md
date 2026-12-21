@@ -1,6 +1,6 @@
 # Configure and maintain Inkless
 
-For a first installation, follow [production setup](production.md). For an existing server, use this page to look up settings, [check limits](#built-in-limits), [back up files](#document-storage) or [plan what to keep](#retention).
+For a first installation, follow [production setup](production.md). For an existing server, use this page to look up settings, [check limits](#built-in-limits), [back up and restore](#back-up-and-restore) or [plan what to keep](#retention).
 
 <a id="configuration"></a>
 
@@ -67,7 +67,8 @@ Inkless creates its secret for hashing email codes on first start. Keep it with 
 
 Follow the [setup guide](production.md) to register your app, publish keys and start the service. Put a reverse proxy in front of Inkless for HTTPS. Set `INKLESS_TRUST_PROXY=true` only when the proxy adds or replaces the client address in `X-Forwarded-For` and clients can't reach Inkless directly.
 
-- **Check the process.** `GET /healthz` returns HTTP 200 when the server is responding.
+- **Check the process.** `GET /healthz` returns 200 while the process responds. `GET /readyz` also checks the database and document store, and returns 503 naming the failed check. Use it for load balancer probes.
+- **Check the whole setup.** `inkless doctor` reads the same settings as `serve` and checks the database, document store, signing keys and seal certificate expiry, timestamp authority, mail login and webhook queue. It sends no email, doesn't touch requests and exits with status 1 if any check fails. Like `serve`, it updates the database to its own version on start, so run the same version as the server. Run it after each change and from your monitoring.
 - **Trace a request.** Find the request ID in the JSON logs on standard error.
 - **Stop safely.** Send `SIGTERM` to let requests and background work finish.
 - **Protect stored data.** Inkless hashes API keys and codes. Encrypt the database and storage volumes to protect documents, personal details and webhook secrets.
@@ -82,7 +83,7 @@ cosign verify ghcr.io/edgar4/inkless:<version> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-The image runs as user 65532 without a shell. Its only volume, `/data`, is also the working directory. SQLite uses `/data/inkless.db` by default. Inkless listens on `:8080` and Docker runs `inkless healthcheck`.
+The image runs as user 65532 without a shell. Its only volume, `/data`, is also the working directory. SQLite uses `/data/inkless.db` by default. Inkless listens on `:8080` and Docker runs `inkless healthcheck`, which calls `/readyz`.
 
 The build uses `static-debian12:nonroot` pinned by digest, `CGO_ENABLED=0` and `-trimpath`. Supply secrets at runtime. To keep the root filesystem read-only, mount `/data` and provide temporary space at `/tmp` for large verification uploads.
 
@@ -146,9 +147,13 @@ Use an instance or task role, `AWS_PROFILE` or `AWS_ACCESS_KEY_ID` and `AWS_SECR
 
 Grant `s3:GetObject`, `s3:PutObject` and `s3:ListBucket`. Without the last permission, a missing object looks like an access error. Only cleanup needs `s3:DeleteObject`.
 
-### Back up documents and records together
+<a id="back-up-documents-and-records-together"></a>
 
-A database row alone can't restore a PDF. Back up the database and file store together. On disk, use an encrypted volume. On S3, block public access and use bucket encryption with a KMS key (SSE-KMS). Choose versioning or replication to match your retention policy. If your data must stay in the EU, keep the bucket and database in the same EU region.
+### Back up and restore
+
+A database row alone can't restore a PDF. Back up the database and file store together. With the [deployment templates](production.md#7-run), `./backup.sh` stops Inkless for a few seconds, then writes the database and documents into one archive in `backups/`. `./restore.sh FILE` checks the archive, saves the current data to `backups/pre-restore-*.tar.gz`, replaces both with the archive, starts Inkless and runs `inkless doctor`. Copy archives off the host and practice a restore on another host. CI runs the same drill on SQLite and PostgreSQL with `deploy/test/drill.sh`.
+
+With S3 or a managed database, use their own backups instead, taken at the same time. On disk, use an encrypted volume. On S3, block public access and use bucket encryption with a KMS key (SSE-KMS). Choose versioning or replication to match your retention policy. If your data must stay in the EU, keep the bucket and database in the same EU region.
 
 If you upgraded from a v0.1.0 release candidate, older files still live in the database. The migration makes the old content columns optional. New files go to the document store.
 

@@ -2,6 +2,7 @@ package disk_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -70,5 +71,20 @@ func TestPutRefreshesWriteTime(t *testing.T) {
 	}
 	if fi, serr := os.Stat(filepath.Join(root, key)); serr != nil || fi.ModTime().Before(time.Now().Add(-time.Minute)) {
 		t.Fatalf("an existing object put again must look freshly written: %v %v", fi.ModTime(), serr)
+	}
+}
+
+func TestGetWithoutDirectory(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "blobs")
+	s, err := blob.Open(context.Background(), "file:"+root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Get(context.Background(), blob.Key("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"))
+	if err == nil || errors.Is(err, blob.ErrNotFound) {
+		t.Fatalf("a missing directory must not look like a missing object: %v", err)
 	}
 }

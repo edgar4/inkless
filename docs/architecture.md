@@ -55,8 +55,10 @@ If you’re adding Inkless to an app, start with `client`. To check a package of
 | `internal/mail` | SMTP and development log mailers. |
 | `internal/devpki` | Synthetic keys, certificates and a test TSA for development and tests. |
 | `internal/fixture`, `internal/testenv` | Synthetic fixtures and an in-process service for tests. |
-| `cmd/inkless` | `dev`, `serve`, `verify`, `merge`, `apps`, `keys`, `api`, `blobs`, `healthcheck`, `version`. |
-| `examples/client`, `examples/curl`, `examples/e2e` | An integration using only `client`; the same with curl; an in-process end-to-end run. |
+| `cmd/inkless` | `dev`, `serve`, `verify`, `merge`, `apps`, `keys`, `api`, `blobs`, `doctor`, `healthcheck`, `version`. |
+| `examples/client`, `examples/curl`, `examples/receiver`, `examples/e2e` | An integration using only `client`; the same with curl; a durable webhook receiver; an in-process end-to-end run. |
+| `clients/typescript` | TypeScript client with types generated from `api/openapi.yaml`, tested against `inkless dev`. |
+| `deploy` | Docker Compose templates, backup and restore scripts, and the recovery drill CI runs. |
 
 ## Dependency rules
 

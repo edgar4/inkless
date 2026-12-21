@@ -1,0 +1,42 @@
+# Inkless on one host: SQLite and documents on a volume, Caddy for HTTPS.
+# Copy .env.example to .env, fill it in and follow docs/production.md.
+# For PostgreSQL, set COMPOSE_FILE=compose.yaml:compose.postgres.yaml in .env.
+services:
+  inkless:
+    image: ghcr.io/edgar4/inkless:v0.5.0
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      INKLESS_PUBLIC_URL: https://${DOMAIN:?set DOMAIN in .env}
+      INKLESS_SIGNING_KEY: ${INKLESS_SIGNING_KEY:?set INKLESS_SIGNING_KEY in .env}
+      VAULT_TOKEN: ${VAULT_TOKEN:-}
+      INKLESS_SMTP_URL: ${INKLESS_SMTP_URL:?set INKLESS_SMTP_URL in .env}
+      INKLESS_TSA_URL: ${INKLESS_TSA_URL:?set INKLESS_TSA_URL in .env}
+      INKLESS_BLOB_URL: ${INKLESS_BLOB_URL:-}
+      INKLESS_TRUST_PROXY: "true"
+      AWS_REGION: ${AWS_REGION:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+    volumes:
+      - data:/data
+      - ./keys:/keys:ro
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+    depends_on:
+      inkless:
+        condition: service_healthy
+
+volumes:
+  data:
+  caddy:

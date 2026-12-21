@@ -61,7 +61,7 @@ If your app already verifies people and shows them the full PDF, you can [reuse 
 3. Set `"invite_by_email": true` and Inkless emails each signer a link. Or, if signers log in to your app, create a signing session and send them to it.
 4. When the request completes, download `final.pdf` and `evidence.zip`.
 
-The [Go example](examples/client/main.go) and the [curl example](examples/curl/send.sh) run against `inkless dev` without any setup. The [integration guide](docs/integration.md) covers retries, webhooks and where signatures go.
+Use the [Go client](client) or the [TypeScript client](clients/typescript), or call the HTTP API directly. The [Go example](examples/client/main.go) and the [curl example](examples/curl/send.sh) run against `inkless dev` without any setup. The [webhook receiver](examples/receiver/main.go) shows the production pattern: durable, safe with duplicates and late events, and catching up on missed ones. The [integration guide](docs/integration.md) covers retries, webhooks and where signatures go.
 
 Make the signing pages match your product. Every setting is optional, and anything you leave out keeps a clean default.
 

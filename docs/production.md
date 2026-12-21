@@ -1,8 +1,8 @@
 # Set up a production server
 
-This guide takes you from choosing a signing key to checking your first signed PDF. The example runs Inkless, PostgreSQL and Caddy on one host. Caddy handles HTTPS.
+This guide takes you from choosing a signing key to checking your first signed PDF. The [deployment templates](#7-run) run Inkless and Caddy on one host, with SQLite or PostgreSQL. Caddy handles HTTPS.
 
-If you just want to try signing a document, [run the local demo](index.md#try-signing-a-lease). If your server already runs, see [settings and maintenance](operations.md).
+If you just want to try signing a document, follow the [quick start](quickstart.md). If your server already runs, see [settings and maintenance](operations.md).
 
 ## What you need
 
@@ -208,101 +208,29 @@ Set `INKLESS_BLOB_URL`, for example `s3://bucket/prefix?region=eu-central-1`. Ad
 }
 ```
 
-Back up the database and the blob store together ([operations.md](operations.md#document-storage)).
+Back up the database and the blob store together ([operations.md](operations.md#back-up-and-restore)).
 
 ## 7. Run
 
-Point the domain at the host and open ports 80 and 443. Put `keys.json`, `chain.pem`, `seal-ca.pem` and `tsa-ca.pem` in `keys/`. These are public files. Make them readable by container user 65532. Keep private keys out of that folder.
+The [`deploy`](https://github.com/edgar4/inkless/tree/main/deploy) folder has everything you need to run Inkless and Caddy on one host. Caddy handles HTTPS and supplies the client address in `X-Forwarded-For`.
 
-### Create `compose.yaml`
+| File | What it does |
+| --- | --- |
+| `compose.yaml` | Inkless with SQLite and documents on a volume, behind Caddy. Read-only filesystem, no Linux capabilities. |
+| `compose.postgres.yaml` | Adds PostgreSQL. Turn it on with `COMPOSE_FILE` in `.env`. |
+| `Caddyfile` | HTTPS for your domain. |
+| `.env.example` | Every setting, with comments. |
+| `backup.sh`, `restore.sh` | Back up and restore the database and documents together. |
 
-This example uses PostgreSQL. If you already have a database, adjust the connection settings and service dependencies.
-
-```yaml
-services:
-  inkless:
-    image: ghcr.io/edgar4/inkless:v0.4.0
-    restart: unless-stopped
-    read_only: true
-    tmpfs: [/tmp]
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    environment:
-      INKLESS_PUBLIC_URL: https://${DOMAIN:?}
-      INKLESS_SIGNING_KEY: ${INKLESS_SIGNING_KEY:?}
-      VAULT_TOKEN: ${VAULT_TOKEN:-}
-      INKLESS_SMTP_URL: ${INKLESS_SMTP_URL:?}
-      INKLESS_TSA_URL: ${INKLESS_TSA_URL:?}
-      INKLESS_DATABASE_URL: postgres://inkless:${POSTGRES_PASSWORD:?}@postgres:5432/inkless?sslmode=disable
-      INKLESS_TRUST_PROXY: "true"
-      AWS_REGION: ${AWS_REGION:-}
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
-    volumes:
-      - data:/data
-      - ./keys:/keys:ro
-    depends_on:
-      postgres:
-        condition: service_healthy
-
-  postgres:
-    image: postgres:17
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: inkless
-      POSTGRES_DB: inkless
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
-    volumes:
-      - pg:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD", "pg_isready", "-U", "inkless"]
-      interval: 2s
-      retries: 30
-
-  caddy:
-    image: caddy:2
-    restart: unless-stopped
-    ports: ["80:80", "443:443"]
-    environment:
-      DOMAIN: ${DOMAIN:?}
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy:/data
-    depends_on: [inkless]
-
-volumes:
-  data:
-  pg:
-  caddy:
-```
-
-### Create `Caddyfile`
-
-Caddy obtains the HTTPS certificate and supplies the client address in `X-Forwarded-For`.
-
-```
-{$DOMAIN} {
-	reverse_proxy inkless:8080
-}
-```
-
-### Create `.env`
-
-Only the operator should be able to read this file. Set `VAULT_TOKEN` for Transit. Use the AWS settings for AWS KMS or S3. With an instance role, leave the access keys empty. Without AWS, leave all three AWS values empty.
+Copy the folder to the host. Point the domain at the host and open ports 80 and 443. Put `keys.json`, `chain.pem`, `seal-ca.pem` and `tsa-ca.pem` in `keys/`. These are public files. Make them readable by container user 65532. Keep private keys out of that folder.
 
 ```bash
-DOMAIN=sign.example.test
-INKLESS_SIGNING_KEY=transit://bao.internal:8200/transit/seal
-VAULT_TOKEN=...
-INKLESS_SMTP_URL=smtp://...
-INKLESS_TSA_URL=https://...
-POSTGRES_PASSWORD=...
-AWS_REGION=
-AWS_ACCESS_KEY_ID=
-AWS_SECRET_ACCESS_KEY=
+cp .env.example .env && chmod 600 .env
 ```
 
-For a key file, set `INKLESS_SIGNING_KEY=file:/run/secrets/seal.key`, add `- ./seal.key:/run/secrets/seal.key:ro` under the `inkless` volumes, and make the file readable by the container user only: `sudo chown 65532 seal.key && sudo chmod 400 seal.key`.
+Fill in `.env`. Set `VAULT_TOKEN` for Transit. Use the AWS settings for AWS KMS or S3. With an instance role, leave the access keys empty.
+
+For a key file, set `INKLESS_SIGNING_KEY=file:/run/secrets/seal.key`, add `- ./secrets/seal.key:/run/secrets/seal.key:ro` under the `inkless` volumes in `compose.yaml`, and make the file readable by the container user only: `sudo chown 65532 secrets/seal.key && sudo chmod 400 secrets/seal.key`.
 
 ### Start Inkless
 
@@ -314,10 +242,18 @@ docker compose run --rm inkless keys publish -list /keys/keys.json -chain /keys/
 docker compose run --rm inkless apps create -name "My App" -origin https://app.example.test \
   -webhook-url https://app.example.test/hooks
 docker compose up -d
-mkdir trust && docker compose run --rm --user "$(id -u):$(id -g)" -v "$PWD/trust:/trust" inkless keys trust -out /trust
+sudo install -d -o 65532 trust && docker compose run --rm -v "$PWD/trust:/trust" inkless keys trust -out /trust
 ```
 
-If Inkless won't start, read `docker compose logs inkless`. Check for missing settings, HTTP URLs where HTTPS is required, and a certificate or key list that doesn't match the signing key.
+Then check every part of the setup:
+
+```bash
+docker compose exec inkless /inkless doctor
+```
+
+`doctor` starts Inkless the way `serve` does, without listening, and checks the database, document store, signing keys and certificate expiry, timestamp authority, mail login, webhook queue and public URL. It sends no email and doesn't touch requests. Each line says `ok`, `warn` or `fail`.
+
+If Inkless won't start, run `docker compose run --rm inkless doctor` and read `docker compose logs inkless`. Check for missing settings, HTTP URLs where HTTPS is required, and a certificate or key list that doesn't match the signing key.
 
 Give [verifiers](verification.md) the `trust/` folder. Share `trust/root.txt` separately through a channel you control so people can confirm its value. Before upgrades, [verify the image signature](operations.md#docker) and pin the image by digest.
 
@@ -330,6 +266,7 @@ Give [verifiers](verification.md) the `trust/` folder. Share `trust/root.txt` se
 5. Can the mail relay reach real recipients? Check SPF, DKIM, DMARC and sandbox restrictions.
 6. Can Inkless create database tables and access the document store?
 7. Do DNS, `compose.yaml`, `Caddyfile`, `.env` and `keys/` point to the right host and files?
-8. After `keys publish`, `apps create` and `docker compose up -d`, does `https://<domain>/healthz` return `ok`?
+8. After `keys publish`, `apps create` and `docker compose up -d`, does `inkless doctor` show no `fail`?
 9. Can verifiers get the trust files and confirm `root.txt` independently?
 10. Sign a test request. [Check the ZIP and the PDF](verification.md) with the published files. Expect some checks to be `indeterminate` with the PDF alone.
+11. Run `./backup.sh`, then [practice a restore](operations.md#back-up-and-restore) on another host.

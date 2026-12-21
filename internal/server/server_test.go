@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/edgar4/inkless/blob"
 	"github.com/edgar4/inkless/client"
 	"github.com/edgar4/inkless/internal/fixture"
 	"github.com/edgar4/inkless/internal/service"
@@ -78,6 +79,7 @@ func TestAcceptance(t *testing.T) {
 				{"CeremonyPolicy", testCeremonyPolicy},
 				{"Invitation", testInvitation},
 				{"StartSigning", testStartSigning},
+				{"Health", testHealth},
 			} {
 				t.Run(tc.name, tc.fn)
 			}
@@ -1184,5 +1186,39 @@ func testStartSigning(t *testing.T) {
 	var apiErr *client.Error
 	if !errors.As(err, &apiErr) || apiErr.Hint == "" {
 		t.Fatalf("common mistakes need a hint: %v", err)
+	}
+}
+
+func testHealth(t *testing.T) {
+	resp, err := http.Get(env.URL + "/readyz") //nolint:noctx // test
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("readyz: %d", resp.StatusCode)
+	}
+	blobs, err := blob.Open(context.Background(), "file:"+t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := *env.Keys
+	keys.DevTSA = nil
+	s := service.New(env.Store, service.Config{Keys: &keys, TSAURL: env.TSAURL, Blobs: blobs, Mailer: env.Mailer})
+	got := map[string]string{}
+	for _, c := range s.Diagnose(context.Background()) {
+		got[c.Name] = c.Status
+	}
+	want := map[string]string{"database": "ok", "document store": "ok", "document store write": "ok", "signing keys": "ok", "timestamp authority": "ok", "mail relay": "warn", "webhook queue": "ok"}
+	for name, status := range want {
+		if got[name] != status {
+			t.Errorf("%s: %s, want %s", name, got[name], status)
+		}
+	}
+	s = service.New(env.Store, service.Config{Keys: &keys, TSAURL: "http://127.0.0.1:1", Blobs: blobs, Mailer: env.Mailer})
+	for _, c := range s.Diagnose(context.Background()) {
+		if c.Name == "timestamp authority" && c.Status != service.CheckFail {
+			t.Error("an unreachable timestamp authority must fail")
+		}
 	}
 }

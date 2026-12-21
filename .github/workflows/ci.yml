@@ -119,6 +119,27 @@ jobs:
             tools/go.sum
       - run: make build
 
+  typescript:
+    name: TypeScript client
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: clients/typescript
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: clients/typescript/package-lock.json
+      - run: npm ci
+      - name: Types match api/openapi.yaml
+        run: npm run generate && git diff --exit-code src/schema.ts
+      - run: npm test
+
   docker:
     name: Docker image build and scan
     runs-on: ubuntu-latest
@@ -130,3 +151,7 @@ jobs:
           docker run -d --name inkless -p 127.0.0.1:8080:8080 --read-only --tmpfs /tmp -e INKLESS_PUBLIC_URL=http://localhost:8080 -e INKLESS_DEV=true inkless:dev
           for i in $(seq 30); do docker exec inkless /inkless healthcheck && exit 0; sleep 1; done
           docker logs inkless; exit 1
+      - name: Recovery drill with the deployment templates (SQLite)
+        run: deploy/test/drill.sh sqlite
+      - name: Recovery drill with the deployment templates (PostgreSQL)
+        run: deploy/test/drill.sh postgres

@@ -72,7 +72,7 @@ In a second terminal in the same folder:
 go run ./examples/client
 ```
 
-To get webhooks too, start Inkless with `inkless dev -webhook-url http://localhost:3000/webhooks`. The webhook secret is in `.inkless/dev.env`.
+To get webhooks too, start Inkless with `inkless dev -webhook-url http://localhost:3000/webhooks`. The webhook secret is in `.inkless/dev.env`. For a receiver you can take to production, see [`examples/receiver`](https://github.com/edgar4/inkless/blob/main/examples/receiver/main.go).
 
 ## What you can leave out
 

@@ -97,3 +97,28 @@ func must(v string, err error) string {
 	}
 	return v
 }
+
+func TestDoctor(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, v := range []string{"INKLESS_SIGNING_KEY", "INKLESS_PUBLIC_URL", "INKLESS_DATABASE_URL", "INKLESS_BLOB_URL", "INKLESS_SMTP_URL", "INKLESS_TSA_URL"} {
+		t.Setenv(v, "")
+	}
+	t.Setenv("INKLESS_ADDR", "127.0.0.1:1")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"doctor"}, &out, &errOut); code != 1 || !strings.Contains(out.String(), "fail  database") {
+		t.Fatalf("doctor with no database: %d\n%s%s", code, out.String(), errOut.String())
+	}
+	if err := os.MkdirAll(devDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("INKLESS_DATABASE_URL", "sqlite:"+filepath.Join(devDir, "dev.db"))
+	out.Reset()
+	if code := run([]string{"doctor"}, &out, &errOut); code != 0 {
+		t.Fatalf("doctor in development: %d\n%s%s", code, out.String(), errOut.String())
+	}
+	for _, want := range []string{"ok    database", "ok    document store", "ok    document store write", "warn  signing keys", "warn  mail relay", "ok    webhook queue", "warn  public URL"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in\n%s", want, out.String())
+		}
+	}
+}

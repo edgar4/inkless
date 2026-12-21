@@ -149,6 +149,8 @@ Inkless sends a POST to your webhook URL whenever a request changes. Events arri
 3. If a number is missing, call `GET /v1/signing-requests/{id}`. Save the current state and `sequence` together.
 4. Return a 2xx response promptly. Inkless retries anything else, including redirects, for 72 hours. The wait starts at 10 seconds and doubles up to six hours. Check `GET /v1/webhook-deliveries?state=failed` for deliveries that ran out of retries.
 
+Each event carries the whole request as of that event, so the simplest safe receiver saves it only when its `sequence` is higher than the saved one. Duplicates and late arrivals then change nothing. [`examples/receiver`](https://github.com/edgar4/inkless/tree/main/examples/receiver) does this in SQLite, catches up on missed updates and saves the files of completed requests outside the webhook handler. Run it next to `inkless dev -webhook-url http://localhost:3001/webhooks`.
+
 <a id="reconciliation"></a>
 
 ## Catch up on missed updates
@@ -176,6 +178,19 @@ final, err := c.Artifact(ctx, r.ID, "final.pdf")
 `client.FromEnv` reads `INKLESS_API_URL` and `INKLESS_API_KEY`, falling back to `.inkless/dev.env` and `http://127.0.0.1:8080`. In production, set both variables or use `client.New(url, key)`.
 
 If your app might restart during a request, save each key with its operation. Methods return `nil` on error, except `WaitForArtifacts`, which also returns the last request it read, if any. For API errors, inspect `Status`, `Code` and `Message` on `*client.Error`. For common mistakes, such as a missing idempotency key or a return URL on an unregistered origin, `Hint` suggests a fix. The HTTP API returns it as `error.hint`.
+
+## TypeScript client
+
+[`@inkless/client`](https://github.com/edgar4/inkless/tree/main/clients/typescript) works the same way in Node.js 20 or later. It has no runtime dependencies, and its types come from the OpenAPI description.
+
+```ts
+const inkless = Inkless.fromEnv();
+const r = await inkless.startSigning(pdf, { signers: [buyer], invite_by_email: true }, "contract-1042-v1");
+await inkless.waitForArtifacts(r.id);
+const final = await inkless.artifact(r.id, "final.pdf");
+```
+
+Errors are `InklessError` with `status`, `code` and `hint`. `waitForArtifacts` throws `RequestEndedError` if the request ends without being completed, and accepts an `AbortSignal`. `verifyWebhook(secrets, req.headers, rawBody)` checks a webhook and returns the event.
 
 <a id="cli"></a>
 
@@ -210,7 +225,10 @@ Check your current version before upgrading. The notes below cover changes in be
 - `inkless dev` starts a development server with an app and a sample document, and needs no configuration. The `api` and `apps` commands and `client.FromEnv` read its settings. See the [quick start](quickstart.md).
 - [`invite_by_email`](#email-signers-their-links) lets Inkless email signers their links. Signers now have `invited_at`, and requests have `invite_by_email`.
 - `routing` defaults to `parallel` and `expires_at` to 30 days from now. Requests that set them behave as before.
-- The Go client adds `StartSigning`, `WaitForArtifacts` and `FromEnv`. Errors for common mistakes include a `hint`.
+- The Go client adds `StartSigning`, `WaitForArtifacts` and `FromEnv`. Errors for common mistakes include a `hint`. A [TypeScript client](#typescript-client) does the same in Node.js.
+- `GET /readyz` checks the database and document store for load balancers. `inkless doctor` checks the whole setup. The Docker health check now calls `/readyz`.
+- The [deployment templates](production.md#7-run) run Inkless with SQLite or PostgreSQL behind Caddy, with backup and restore scripts. [`examples/receiver`](#webhooks) is a webhook receiver for production.
+- Webhooks that were queued behind another event of the same request now go out in the same run instead of one every two seconds.
 - Apps can [match your brand](#match-your-brand) with a logo, colors, font and corner radius. The start page now uses the app's look and the request's language.
 - The signing pages have a light header instead of a solid brand-colored bar. The footer no longer names Inkless in its first line. A "Secured by Inkless" line follows unless you set `-powered-by=false`.
 - `apps create` and color changes in `apps update` reject colors with too little contrast. Other updates to an existing app still work.

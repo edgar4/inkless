@@ -145,12 +145,27 @@ const (
 	webhookBodyLimit = 64 << 10
 )
 
-// DeliverWebhooks sends due deliveries, up to eight at a time. Deliveries
-// of one request go out in sequence order because only the first pending
-// delivery of a request is due. request.completed waits until the
+// DeliverWebhooks sends due deliveries, up to eight at a time, until none
+// are due. Deliveries of one request go out in sequence order because only
+// the first pending delivery of a request is due. request.completed waits until the
 // artifacts exist. Each delivery is claimed with a lease before sending, so
 // instances never send it twice at once.
 func (s *Service) DeliverWebhooks(ctx context.Context) error {
+	var errs []error
+	for range 50 {
+		n, err := s.deliverBatch(ctx)
+		errs = append(errs, err)
+		if n == 0 || ctx.Err() != nil {
+			break
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// deliverBatch sends up to 20 due deliveries. Each is leased or rescheduled
+// as it is sent, so the next batch holds the events that were waiting behind
+// them.
+func (s *Service) deliverBatch(ctx context.Context) (int, error) {
 	var due []storage.Delivery
 	err := s.tx(ctx, func(x storage.Tx) error {
 		var err error
@@ -158,7 +173,7 @@ func (s *Service) DeliverWebhooks(ctx context.Context) error {
 		return err
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var (
 		wg   sync.WaitGroup
@@ -178,7 +193,7 @@ func (s *Service) DeliverWebhooks(ctx context.Context) error {
 		})
 	}
 	wg.Wait()
-	return errors.Join(errs...)
+	return len(due), errors.Join(errs...)
 }
 
 func (s *Service) deliver(ctx context.Context, d *storage.Delivery) error {

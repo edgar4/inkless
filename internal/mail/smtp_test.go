@@ -137,3 +137,23 @@ func TestLogMasksRecipient(t *testing.T) {
 		t.Fatalf("unexpected log: %s", out)
 	}
 }
+
+func TestSMTPCheck(t *testing.T) {
+	addr, got := fakeRelay(t)
+	m, err := ParseSMTP("smtp://"+addr+"?from=inkless@example.test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case msg := <-got:
+		t.Fatalf("Check sent a message: %s", msg)
+	default:
+	}
+	m.addr = "127.0.0.1:1"
+	if m.Check(context.Background()) == nil {
+		t.Fatal("an unreachable relay must fail")
+	}
+}

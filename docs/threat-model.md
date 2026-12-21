@@ -79,7 +79,7 @@ Only a trusted proxy can supply the recorded client IP. When enabled, Inkless us
 
 ### Someone obtains stored data or a signing key
 
-Inkless hashes API keys and codes. [Encrypt the database, disk and bucket](operations.md#document-storage) to protect documents, personal data and webhook secrets. Inkless checks each stored file's SHA-256 digest on every read. Store credentials come from the AWS credential chain. Document contents and personal details stay out of URLs.
+Inkless hashes API keys and codes. [Encrypt the database, disk and bucket](operations.md#back-up-and-restore) to protect documents, personal data and webhook secrets. Inkless checks each stored file's SHA-256 digest on every read. Store credentials come from the AWS credential chain. Document contents and personal details stay out of URLs.
 
 Production logs include IDs, routes and outcomes. Unexpected failures return `500 internal`. Use the request ID to find the log entry. Development mode can log email codes with masked addresses.
 

@@ -475,6 +475,23 @@ paths:
           content:
             text/plain:
               schema: { type: string, const: "ok\n" }
+  /readyz:
+    get:
+      operationId: ready
+      summary: Check whether the server can serve requests
+      description: Checks the database and document store. Use it for load balancer and orchestrator readiness probes. `inkless doctor` checks the rest of the setup.
+      security: []
+      responses:
+        "200":
+          description: Ready
+          content:
+            text/plain:
+              schema: { type: string, const: "ok\n" }
+        "503":
+          description: The named check failed. The server log has the details.
+          content:
+            text/plain:
+              schema: { type: string, example: "not ready: database\n" }
 webhooks:
   inkless-event:
     post:

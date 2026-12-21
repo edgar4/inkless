@@ -21,6 +21,7 @@ const usage = `usage:
   inkless dev [-origin URL]... [-webhook-url URL]
   inkless serve
   inkless version
+  inkless doctor
   inkless healthcheck
   inkless merge -out FILE FILE FILE...
   inkless verify [-root T] [-keys FILE]... [-seal-ca FILE] [-tsa-ca FILE] [-json] FILE
@@ -68,6 +69,11 @@ verify checks an evidence package (.zip) or a sealed PDF:
 Exit status: 0 when no check failed, 1 when any check failed, 2 on usage errors.
 
 merge concatenates PDFs in order into one that passes the upload checks.
+
+doctor starts like serve, without listening, and checks the database,
+document store, signing keys, timestamp authority, mail relay, webhook queue
+and public URL. Like serve, it updates the database to its own version.
+Exit status: 1 when any check failed.
 `
 
 const maxInput = 256 << 20
@@ -132,6 +138,8 @@ func dispatch(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("write version: %w", err)
 		}
 		return nil
+	case len(args) == 1 && args[0] == "doctor":
+		return runDoctor(stdout)
 	case len(args) == 1 && args[0] == "healthcheck":
 		return runHealthcheck()
 	case len(args) > 1 && args[0] == "apps":
