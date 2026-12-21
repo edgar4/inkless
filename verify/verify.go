@@ -126,7 +126,7 @@ func Package(zipData []byte, opts Options) *Report { //nolint:gocritic // hugePa
 	}
 	files, err := evidence.ReadZip(zipData, limits)
 	if err != nil {
-		why := "package unreadable"
+		why := "Inkless could not read the evidence package."
 		return newReport("package",
 			check(CheckPackage, Failed, "%v", err),
 			check(CheckEvidence, Indeterminate, "%s", why),
@@ -157,14 +157,14 @@ func Package(zipData []byte, opts Options) *Report { //nolint:gocritic // hugePa
 // on malformed input.
 func PDF(pdf []byte, opts Options) *Report { //nolint:gocritic // hugeParam: exported signature is public API and used by other packages
 	seal, integrity := checkSeal(pdf, &opts, nil, selectKeyList(nil, &opts))
-	why := "no evidence package"
+	why := "This check needs evidence.zip."
 	return newReport("pdf",
 		check(CheckPackage, Indeterminate, "%s", why),
 		check(CheckEvidence, Indeterminate, "%s", why),
 		integrity,
 		seal,
-		check(CheckAttribution, Indeterminate, "%s: the PDF alone does not show who signed", why),
-		check(CheckTimestamp, Indeterminate, "%s; the seal's signature timestamp is reported under seal", why))
+		check(CheckAttribution, Indeterminate, "%s The PDF alone cannot confirm who signed.", why),
+		check(CheckTimestamp, Indeterminate, "%s See the seal check for the PDF timestamp.", why))
 }
 
 func pemCerts(b []byte) []*x509.Certificate {

@@ -1029,7 +1029,8 @@ func testAppSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := verify.Package(pkg, env.VerifyOptions())
-	if report.Result != verify.Passed || !strings.Contains(fmt.Sprint(report), "app_session") {
+	details := strings.Join(report.Get(verify.CheckAttribution).Details, " ")
+	if report.Result != verify.Passed || !strings.Contains(details, "verified login") || strings.Contains(details, "attempt") {
 		t.Fatalf("unexpected evidence: %v", report)
 	}
 }

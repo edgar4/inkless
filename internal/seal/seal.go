@@ -22,8 +22,8 @@ import (
 	"github.com/digitorus/pdfsign/sign"
 )
 
-// Reason is the signature reason recorded in every seal.
-const Reason = "Sealed by Inkless: this file and its evidence were issued unchanged. Signer actions are recorded in the evidence package."
+// Reason is the signature reason recorded in English seals.
+const Reason = "Inkless sealed this PDF so you can check for changes. See evidence.zip for the signing record."
 
 // Options configures Seal.
 type Options struct {
@@ -34,7 +34,8 @@ type Options struct {
 	// TSAURL is the RFC 3161 endpoint that timestamps the signature.
 	TSAURL string
 	// At is the signing time recorded in the signature dictionary.
-	At time.Time
+	At     time.Time
+	Locale string
 	// Summary, if set, is added as a final page; the first line is its title.
 	Summary  []string
 	Drawings map[int][][][]int
@@ -69,6 +70,10 @@ func Check(ctx context.Context, original []byte, fields ...Field) (err error) {
 }
 
 func apply(ctx context.Context, original []byte, o *Options) ([]byte, error) {
+	reason := Reason
+	if o.Locale == "pt-PT" {
+		reason = "A Inkless aplicou um selo a este PDF para poder verificar se houve alterações. Consulte o registo das assinaturas em evidence.zip."
+	}
 	rdr, err := pdf.NewReader(bytes.NewReader(original), int64(len(original)))
 	if err != nil {
 		return nil, fmt.Errorf("seal: read pdf: %w", err)
@@ -79,7 +84,7 @@ func apply(ctx context.Context, original []byte, o *Options) ([]byte, error) {
 			DocMDPPerm: sign.DoNotAllowAnyChangesPerms,
 			Info: sign.SignDataSignatureInfo{
 				Name:   o.Chain[0].Subject.CommonName,
-				Reason: Reason,
+				Reason: reason,
 				Date:   o.At,
 			},
 		},
