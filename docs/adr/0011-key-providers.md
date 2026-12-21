@@ -1,11 +1,12 @@
-# ADR 0011: Signing key providers selected by URL
+# How Inkless chooses a signing key provider
 
-Status: accepted, date 2026-11-30. Amends [ADR 0008](0008-one-kms-key.md) and [ADR 0010](0010-configuration.md): the one P-256 key may live outside AWS KMS, and `INKLESS_SIGNING_KEY` replaces `INKLESS_KMS_KEY`.
+Decision 0011 · Accepted 2026-11-30
 
-## Decision
+This updates [decision 0008](0008-one-kms-key.md) and [decision 0010](0010-configuration.md). We wanted operators to run Inkless without an AWS account. The signing code already accepted `crypto.Signer`, so the evidence format and verifier could stay the same.
 
-- `INKLESS_SIGNING_KEY` is a URL. Its scheme selects a key provider registered with `signer.RegisterKeyProvider`, like the storage and blob drivers. `inkless keys add` and `keys csr` take the same URL as `-key`.
-- Providers:
+## Choose by URL
+
+Set `INKLESS_SIGNING_KEY` to a key URL. Pass the same URL to `inkless keys add` and `keys csr` with `-key`. The prefix selects a provider registered with `signer.RegisterKeyProvider`. All use ECDSA P-256.
 
 | Scheme | Key held in | Key extractable from the host | Use and audit trail |
 |---|---|---|---|
@@ -13,18 +14,16 @@ Status: accepted, date 2026-11-30. Amends [ADR 0008](0008-one-kms-key.md) and [A
 | `transit://HOST/MOUNT/KEY` | OpenBao or HashiCorp Vault Transit (`ecdsa-p256`) | No | Token policy on `MOUNT/sign/KEY`; the server's audit device |
 | `file:PATH` | A PKCS#8 PEM file | Yes | File permissions; none |
 
-- The Transit provider speaks the HTTP API directly with no SDK. It pins the key version that was latest at start, so a Transit rotation takes effect only after `keys add`, a new certificate, `keys publish` and a restart, the same as any other rotation. `transit+http://` is allowed only to loopback.
-- The key type stays ECDSA P-256 for every provider. Verifiers and the evidence format do not change.
-- PKCS#11 (hardware security modules) is not included: it needs cgo, which the static build and distroless image exclude.
+## Trade-offs
 
-## Reasons
+OpenBao and Vault keep the key off the Inkless host and can log each use. Like KMS, they need to be reachable when Inkless seals a document. Inkless retries if the provider is down.
 
-- Production need not depend on a commercial cloud. OpenBao is open source and self-hosted and keeps the property KMS gave: the key cannot be copied off the server and every use is logged.
-- A file key gives the smallest deployment, for operators who accept its weaker protection.
-- Signing already went through `crypto.Signer`; only configuration and the CLI were tied to AWS.
+The Transit provider calls the HTTP API directly. It accepts `transit+http://` only on loopback. It keeps the key version it saw at startup. After a [rotation](../key-management.md#rotation), run `keys add`, obtain a new certificate, publish the keys and restart the server.
 
-## Consequences
+A file is simpler to run. Anyone who can copy it can sign without an audit trail. Restrict its mount to the service, keep it out of the database and image, and report any compromise in the key list.
 
-- A stolen file key can sign evidence and seals until it is marked compromised in the key list. Detection then depends on the operator noticing; nothing logs its use. Keep the file on a secrets mount readable only by the service, never in the database or image.
-- With Transit, availability of signing depends on the OpenBao or Vault server, as it did on KMS. Sealing retries while it is down.
-- Operators upgrading from v0.1.0 set `INKLESS_SIGNING_KEY=awskms:<key id>`; `serve` refuses to start while `INKLESS_KMS_KEY` is set and names the replacement.
+We left out PKCS#11 because it requires cgo, which the static build and container exclude.
+
+## Upgrading from v0.1.0
+
+Set `INKLESS_SIGNING_KEY=awskms:<key id>`. Remove `INKLESS_KMS_KEY` or the server will refuse to start.

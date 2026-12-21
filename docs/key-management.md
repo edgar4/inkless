@@ -1,8 +1,10 @@
-# Key management
+# Manage signing keys
 
-For operators. This page covers the keys Inkless uses, key providers, initial setup, choosing a timestamp authority and a seal certificate, rotation, compromise handling and development keys.
+For a new server, follow the [production setup](production.md). If a key might have leaked, go straight to [compromise](#compromise). For a planned replacement, see [rotation](#rotation).
 
 ## Keys
+
+Three keys do different jobs. The offline root approves the service keys. The service signs documents and evidence. A separate timestamp authority (TSA) confirms when the signatures existed.
 
 | Key | Where | Signs | Trusted by verifiers through |
 |---|---|---|---|
@@ -10,13 +12,15 @@ For operators. This page covers the keys Inkless uses, key providers, initial se
 | Service key | A key provider: OpenBao or Vault Transit, AWS KMS, or a file; ECDSA P-256 | Evidence JWS (ES256) and the PDF seal | Its entry in the key list (evidence), and its certificate chaining to `seal-ca.pem` (seal) |
 | TSA key | The timestamp authority | Timestamps | `tsa-ca.pem` |
 
-One service key serves both seal and evidence ([ADR 0008](adr/0008-one-kms-key.md)). The key list is a JWS signed by the root. It lists every evidence key with `not_before`, `not_after`, status (`active`, `retired`, `compromised`) and `compromised_at` ([evidence-format.md](evidence-format.md#key-list-keyskeysjson-well-knowninklesskeysjson)). A key is valid at time `t` if `not_before <= t <= not_after` and `t < compromised_at`, where the bounds are set. Verifiers use the trusted timestamp time.
+The offline root signs a list of service keys. Each entry says when the key became valid (`not_before`), when it stopped (`not_after`) and when it may have been compromised (`compromised_at`). The verifier compares those dates with the trusted timestamp. See the [key list format](evidence-format.md#key-list-keyskeysjson-well-knowninklesskeysjson).
 
 ## Key providers
 
-`INKLESS_SIGNING_KEY`, and `-key` for `keys add` and `keys csr`, name the service key by URL ([ADR 0011](adr/0011-key-providers.md)). The examples below set `KEY` to that URL.
+Use the same URL for `INKLESS_SIGNING_KEY` and the `-key` option of `keys add` and `keys csr`. Each example sets `KEY` to that URL. Choose one provider.
 
-**OpenBao or HashiCorp Vault Transit** (`transit://HOST[:PORT]/MOUNT/KEY`). Open source and self-hosted; the key cannot be exported and the server's audit device logs every use. With the `bao` CLI (`vault` takes the same commands):
+### OpenBao or HashiCorp Vault Transit
+
+Use `transit://HOST[:PORT]/MOUNT/KEY` to keep the key on your own signing server. Enable its audit log to track use. For Vault, replace `bao` with `vault`.
 
 ```bash
 bao secrets enable transit
@@ -29,19 +33,28 @@ bao token create -policy=inkless -period=24h -orphan
 KEY=transit://bao.internal:8200/transit/seal
 ```
 
-The token comes from `VAULT_TOKEN`, or from a file re-read before every request: `?token_file=/run/bao/token`, written and renewed by an OpenBao or Vault agent with auto-auth. A periodic token in `VAULT_TOKEN` must be renewed within its period by something else. Add `ca_file=/etc/inkless/bao-ca.pem` when the server's certificate is from a private CA. `transit+http://` is accepted only for a server on loopback. Leave `auto_rotate_period` at 0: Inkless pins the key version that was latest when it started, and rotating the Transit key is a [rotation](#rotation) like any other.
+Choose how Inkless gets its token.
 
-**AWS KMS** (`awskms:KEY`, a key id, `alias/NAME` or key ARN). Credentials come from the AWS SDK default chain ([operations.md](operations.md#configuration)).
+- Set `VAULT_TOKEN` and arrange to renew a periodic token before it expires.
+- Add `?token_file=/run/bao/token` to the URL. An OpenBao or Vault agent can manage that file. Inkless reads it again before each request.
+
+For a private CA, add `ca_file=/etc/inkless/bao-ca.pem` to the query. Only loopback addresses can use `transit+http://`. Leave `auto_rotate_period` at 0. Inkless keeps the key version it saw at startup, so follow the [rotation steps](#rotation) to change versions.
+
+### AWS KMS
+
+Use `awskms:KEY` with a key ID, `alias/NAME` or key ARN. The [AWS SDK](operations.md#configuration) supplies credentials.
 
 ```bash
-aws kms create-key --key-spec ECC_NIST_P256 --key-usage SIGN_VERIFY --description inkless
-aws kms create-alias --alias-name alias/inkless --target-key-id <KeyId from the output>
+KEY_ID=$(aws kms create-key --key-spec ECC_NIST_P256 --key-usage SIGN_VERIFY --description inkless --query KeyMetadata.KeyId --output text)
+aws kms create-alias --alias-name alias/inkless --target-key-id "$KEY_ID"
 KEY=awskms:alias/inkless
 ```
 
 `serve` and `keys csr` need `kms:Sign` and `kms:GetPublicKey` on the key, `keys add` only `kms:GetPublicKey`.
 
-**Key file** (`file:PATH`, PKCS#8 PEM). No extra service, but the key can be copied by anyone who reads the host, its backups or its secrets store, and nothing logs its use.
+### Key file
+
+Use `file:PATH` with a PKCS#8 PEM file. This needs no extra service. Anyone who can read the file, backups or secrets store can copy it, and there is no audit log.
 
 ```bash
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out seal.key
@@ -52,45 +65,40 @@ Mount it as a secret readable only by the service (UID 65532 in the image), neve
 
 ## Initial setup
 
-```bash
-inkless keys root -out root.key                       # prints the root thumbprint
-inkless keys add -root root.key -list keys.json -kid service-2026-1 -key "$KEY"
-inkless keys csr -key "$KEY" -cn "Example Signing Service" > seal.csr
-# have a CA issue a document-signing certificate for seal.csr -> chain.pem (leaf first)
-inkless keys publish -list keys.json -chain chain.pem -seal-ca seal-ca.pem -tsa-ca tsa-ca.pem
-inkless keys trust -out trust/
-```
+Follow the [offline setup steps](production.md#2-root-key-and-key-list) to keep the private root off the server.
 
-- `keys root` writes a new P-256 key with mode 0600 and refuses to overwrite an existing file. Keep it offline and backed up. Anyone holding it can publish a key list that verifiers trust.
-- `keys add` reads the public key and `keys csr` signs with the key, so both need access to it. They do not touch the database.
-- `keys publish` stores the key list, seal chain and trust anchors in the database. `serve` reads them at start. It refuses to start if the seal certificate or a currently valid key-list entry does not match `INKLESS_SIGNING_KEY`, or if the seal certificate is expired, a CA, lacks the required key usage or does not chain to the published seal roots.
-- `keys trust` exports `root.txt`, `keys.json`, `seal-ca.pem` and `tsa-ca.pem` for verifiers. Distribute `root.txt` through a channel you control, separately from the packages. The service also serves the key list at `/.well-known/inkless/keys.json`.
+1. Run `keys csr` where you can use the service key. This creates a request for the certificate issuer. Extract the public key for the offline machine.
+2. Run `keys root` offline. It creates a P-256 key with permissions `0600` and won't overwrite an existing file. Back it up securely. Anyone with this key can approve new service keys.
+3. Use `keys add -public` offline to sign the list. If the machine can reach the provider, `keys add -key "$KEY"` can read the public key directly. Neither operation needs the database.
+4. Use `keys publish` to save the list, certificate chain and trusted roots in the database. Restart Inkless. It checks that a current list entry and the service certificate both match the key. It rejects expired certificates, CA certificates, unsuitable key usage and chains outside the published roots.
+5. Run `inkless keys trust -out trust/`. Share `root.txt`, `keys.json`, `seal-ca.pem` and `tsa-ca.pem` with verifiers. Publish the root thumbprint separately from the packages. The current list is also at `/.well-known/inkless/keys.json`.
 
 ## Timestamp authority
 
-`INKLESS_TSA_URL` takes any RFC 3161 service over https. Inkless requests SHA-256 imprints with a nonce and the TSA certificate, and checks both in the response. No provider-specific code is involved, so switching TSA is a configuration change plus a new `tsa-ca.pem` for verifiers (`keys publish -tsa-ca`, then `keys trust`). Packages timestamped by the old TSA keep verifying as long as verifiers keep its anchor too.
+Set `INKLESS_TSA_URL` to an HTTPS service that supports RFC 3161 and SHA-256. Inkless asks for the certificate and checks the returned digest and a random value sent with the request.
 
-Choosing one:
-
-- **EU hosting: use an EU qualified time-stamp service.** A qualified electronic time stamp (eIDAS Article 42) carries a legal presumption of the accuracy of its time in every EU member state. Qualified providers are listed on the EU trusted lists; search the [EU Trust Services Dashboard](https://eidas.ec.europa.eu/efda/trust-services/browse/eidas/tls) for "qualified time stamp". EU DSS reports their timestamps as qualified when validating against the EU trusted lists.
-- **Elsewhere,** a commercial or public RFC 3161 service whose root certificate verifiers can obtain is enough for the technical guarantees in the [threat model](threat-model.md).
-- Free public TSAs are fine for testing but give no availability or accuracy commitment.
-
-What to check with a provider: RFC 3161 over https, SHA-256, an availability commitment (sealing waits and retries with backoff while the TSA is down, so no evidence is lost), the root certificate to publish as `tsa-ca.pem`, and authentication. Services that use HTTP basic authentication take the credentials in the URL (`https://user:password@tsa.example.test/`); treat `INKLESS_TSA_URL` as a secret in that case. Client-certificate authentication is not supported.
+- **Availability matters.** Sealing waits and retries while the provider is down. Free services can work for testing. Ask about uptime and time accuracy before relying on one.
+- **Get the root certificate.** Give it to verifiers as `tsa-ca.pem`. If you switch providers, update the URL, publish the new roots with `keys publish -tsa-ca` and export them with `keys trust`. Keep the old roots for older packages.
+- **Check access requirements.** For HTTP Basic authentication, use `https://user:password@tsa.example.test/` and protect the URL as a secret. Inkless can't use a client certificate for this connection.
+- **Check your requirements in the EU.** If you need a qualified timestamp, look up the service on the [EU Trust Services Dashboard](https://eidas.ec.europa.eu/efda/trust-services/browse/eidas/tls).
 
 ## Seal certificate
 
-The seal key is the service key; the certificate in `chain.pem` names who sealed the PDF. Which CA issues it decides what verifiers see. Inkless verification (`inkless verify -seal-ca`) works the same with all three; the difference is for PDF readers and EU validators. The choice is the operator's.
+The certificate names the organization running Inkless. The events in the evidence package record what each signer did. A PDF reader may trust a different set of issuers from the one you give `inkless verify -seal-ca`.
 
-| Option | PDF readers (Adobe Acrobat) | EU DSS against EU trusted lists | Cost and effort |
-|---|---|---|---|
-| Private CA (your own, or a managed private CA) | Signature valid, signer identity unknown until each user trusts your CA | Cryptographically valid; trust `INDETERMINATE` (no chain to a trusted list) | Low. You publish `seal-ca.pem` to verifiers. |
-| Adobe Approved Trust List (AATL) document-signing certificate | Valid and trusted out of the box | As private CA, unless the CA is also an EU qualified provider | Yearly fee. The CA must accept a key it did not generate: AATL requires a FIPS 140-2 level 2 or higher device, and AWS KMS is FIPS 140-3 level 3 validated, but many AATL CAs only issue to their own tokens or cloud signing services. |
-| EU qualified certificate for electronic seals (eIDAS Article 38), from a qualified trust service provider | Valid and trusted where the provider is also on AATL (common) | Passes; qualification "advanced electronic seal supported by a qualified certificate" (AdESeal/QC) | Yearly fee and organisation identity checks. A *qualified* electronic seal (QESeal) additionally needs the key in a qualified signature creation device; AWS KMS is not one, so with KMS the result is AdESeal/QC. |
+| Who checks the file? | What to ask the issuer |
+| --- | --- |
+| Your own team | Can you distribute your private CA's `seal-ca.pem` to every verifier? Readers may show an unknown identity until they trust it. |
+| People using Acrobat | Is the issuer on the Adobe Approved Trust List (AATL)? Will it accept your existing key or require its own hardware or cloud service? |
+| People using EU validation tools | Is the provider qualified for electronic seals? Check the certificate and device requirements separately. A qualified certificate alone doesn't make a seal qualified. |
 
-The certificate is issued to an organisation (the operator), never to a signer: the seal says that the operator's service sealed the document, and the evidence package says who signed what. Check that the CA issues ECDSA P-256 certificates, with the digitalSignature or contentCommitment key usage, which `serve` and `verify` require. For any CA, `inkless keys csr` produces the request from the service key without exporting it. AATL and EU qualified certificates require the key in certified hardware: of the built-in providers only AWS KMS meets that. OpenBao or Vault Transit keys and key files are software keys, suited to a private CA.
+Before paying for a certificate, confirm the provider accepts your key storage and issues ECDSA P-256 certificates with `digitalSignature` or `contentCommitment` usage. Use `inkless keys csr` to request the certificate without exporting the private key. See the [certificate setup](production.md#3-seal-certificate) for extended usage requirements.
 
-## Rotation
+<a id="rotation"></a>
+
+## Replace a signing key
+
+Create the replacement key first. Set `NEW_KEY` to its URL. The example assumes you can read the public key from the machine that signs the list. Otherwise use the [offline public key method](production.md#2-root-key-and-key-list). Run the certificate and publishing commands on the admin machine.
 
 ```bash
 inkless keys add -root root.key -list keys.json -kid service-2026-2 -key "$NEW_KEY" -overlap 24h
@@ -100,18 +108,24 @@ inkless keys publish -list keys.json -chain chain.pem
 # restart serve with INKLESS_SIGNING_KEY=$NEW_KEY within the overlap
 ```
 
-`keys add` marks the previously active keys `retired`, with `not_after` set to now plus the overlap (default 24 hours), and adds the new key as `active`. The old keys stay listed, so packages they signed keep verifying with the new list. Restart all instances with the new key before the overlap ends; evidence signed by the old key after `not_after` fails verification. With Transit, `NEW_KEY` may be the same URL after `bao write -f transit/keys/seal/rotate`: `keys add` and a restarted `serve` take the latest version. Disable an old KMS key once no instance uses it, but do not delete it until you no longer need its public key, which the key list already holds.
+The new key becomes `active`. Old keys stay on the list as `retired` so older packages still verify. Their `not_after` deadline defaults to 24 hours from the change. **Restart every instance with the new key before the deadline.** Later signatures from an old key fail verification.
 
-## Compromise
+With Transit, `bao write -f transit/keys/seal/rotate` creates a new version at the same URL. Both `keys add` and the restarted server pick up the latest version. With KMS, disable an old key once no servers use it. Keep it until you no longer need its public key. The signed list also holds a copy.
+
+<a id="compromise"></a>
+
+## If a key may have leaked
+
+If the service key might have leaked, replace the example ID and time with the affected key and the earliest possible misuse. Without `-at`, Inkless uses the current time. Sign the list offline and publish it from the admin machine.
 
 ```bash
 inkless keys compromise -root root.key -list keys.json -kid service-2026-1 -at 2026-11-20T08:00:00Z
 inkless keys publish -list keys.json
 ```
 
-Set `-at` to the earliest time the key may have been misused (default: now). Then rotate to a new key as above, revoke the seal certificate at the CA, and give verifiers the new `keys.json`. Verifiers take the newest list signed by the pinned root, whether embedded or supplied with `-keys`. So a package that embeds an older list still sees the marking.
+[Replace the key](#rotation), ask the issuer to revoke the certificate and send the new `keys.json` to verifiers. They must pass it with `-keys`. The newest list signed by the trusted root takes precedence over an older list in the ZIP.
 
-Effect on verification:
+For the affected key, the timestamp determines the outcome.
 
 - Evidence timestamped before `compromised_at` still passes.
 - Evidence timestamped at or after it fails.
@@ -121,4 +135,6 @@ If the root key is compromised, create a new root and key list, and distribute t
 
 ## Development keys
 
-In development mode, `serve` generates a synthetic root, one P-256 key for seal and evidence (as in production), a seal CA and certificate, and a test TSA on first start, and stores them in the database. They are refused for any non-local public URL, and development mode refuses a database that already holds published production keys. `inkless keys trust` exports their trust data like production keys.
+On first start, the local server saves a test root, P-256 service key, seal certificate and issuer, and timestamp service keys in the database. Export their public files with `inkless keys trust`.
+
+Inkless refuses test keys for a non-local public URL. Development mode also refuses a database with published production keys.

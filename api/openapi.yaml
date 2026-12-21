@@ -3,21 +3,43 @@ info:
   title: Inkless API
   version: "1"
   description: |
-    Document signing with independently verifiable evidence.
-    The signing page offers an optional drawing pad. Strokes appear in the signed PDF and in
-    inkless-evidence/2 packages. Session requests and webhook payloads contain no strokes.
+    Sign PDFs in your app and check the finished files offline.
+    Signers can draw on the signing page. Assigned fields require a drawing.
+    Marks appear in the signed PDF and in `inkless-evidence/2` packages.
+    Session requests and webhooks never carry the strokes.
 
-    **Authentication.** Every `/v1` request carries `Authorization: Bearer <api key>`. A missing or unknown key is `401 unauthorized`. Resources belong to the application that owns the key; another application's resource is `404 not_found`.
+    **Connect your app**
 
-    **Idempotency.** Every POST carries `Idempotency-Key` (1-255 characters, unique per application for 24 hours). A missing or over-long key is `400 idempotency_key_required`. A retry with the same key and the same method, path, `Content-Type`, `X-Expected-SHA256` and body returns the stored status and body with the header `Idempotent-Replayed: true`. This includes stored 4xx responses. The same key with a different request is `422 idempotency_key_reused`. A retry while the first request is still running is `409 idempotency_in_progress`; a key still in progress after 5 minutes is taken over by the next retry. Responses with status 5xx or 409 are not stored and release the key, so the request can be retried. `POST /v1/verify` requires the header but stores nothing.
+    Send `Authorization: Bearer <api key>` with every `/v1` request.
+    A missing or unknown key returns `401 unauthorized`. Asking for another
+    app's data returns `404 not_found`.
 
-    **Errors.** The body is `{"error": {"code": "...", "message": "..."}}`. Codes are stable; messages are for people and may change. Any endpoint can also return `500 internal`, and a mutating endpoint `409 conflict` when concurrent changes keep winning (retry).
+    **Retry a request**
 
-    **Body limits.** JSON bodies are limited to 64 KiB, `POST /v1/verify` to 64 MiB and `POST /v1/documents` to the PDF size limit. A larger body is `413 body_too_large`.
+    Give every new POST an `Idempotency-Key` of 1–255 characters. Each app
+    must keep keys unique for 24 hours. A missing or overly long key returns
+    `400 idempotency_key_required`. The verification endpoint requires this
+    header but stores nothing.
 
-    **Caching.** API responses carry `Cache-Control: no-store`.
+    - To retry, keep the same method, path, `Content-Type`, `X-Expected-SHA256` and body. Inkless returns the saved status and body with `Idempotent-Replayed: true`. This includes saved 4xx responses.
+    - A different request with the same key returns `422 idempotency_key_reused`.
+    - If the first call is running, expect `409 idempotency_in_progress`. After five minutes the next retry takes over.
+    - Inkless releases the key on 5xx and 409 responses from the operation. Retry with the same key.
 
-    **Webhooks.** See the `inkless-event` webhook below.
+    **Handle errors**
+
+    Responses use `{"error": {"code": "...", "message": "..."}}`. Use the stable
+    code in your app. The message can change. Any endpoint may return `500 internal`.
+    When updates repeatedly conflict, retry the write after `409 conflict`.
+
+    **Request sizes**
+
+    Send up to 64 KiB of JSON, 64 MiB to `POST /v1/verify` or 20 MiB to
+    `POST /v1/documents`. Larger requests return `413 body_too_large`.
+
+    API responses use `Cache-Control: no-store`. For updates, see the
+    `inkless-event` webhook below.
+
 servers:
   - url: http://localhost:8080
 security:
@@ -37,7 +59,9 @@ paths:
       operationId: uploadDocument
       summary: Store a PDF to be signed
       description: |
-        The body is the raw PDF with `Content-Type: application/pdf`, or `multipart/form-data` with one or more `pdf` parts, which are merged in order into one document. Each part and the merged result are checked like a single PDF, and an error names the failing part. The whole body counts toward the size limit. The bytes are rejected when their SHA-256 differs from `X-Expected-SHA256`, or when the PDF is encrypted, malformed, already signed, structurally unsealable, larger than 20 MiB or longer than 200 pages.
+        Send a PDF with `Content-Type: application/pdf`. To combine several PDFs, send one `pdf` part per file using `multipart/form-data`. Inkless keeps their order and checks each file and the combined result. If one fails, the error names that part.
+
+        Calculate `X-Expected-SHA256` over the entire request body. The whole body counts toward the 20 MiB limit. Inkless rejects mismatched digests, encrypted files, malformed files, existing signatures, PDFs it can't seal and PDFs over 20 MiB or 200 pages.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
         - name: X-Expected-SHA256
@@ -131,7 +155,7 @@ paths:
     get:
       tags: [Signing requests]
       operationId: listSigningRequests
-      summary: List requests changed since a time, for reconciliation
+      summary: Find requests that changed since your last check
       description: |
         Ordered by `updated_at` ascending, then `id`. A page holds up to 100 requests. While `next_cursor` is present, pass it as `cursor` to get the next page. Without `updated_since`, all requests are listed.
       parameters:
@@ -141,7 +165,7 @@ paths:
           schema: { type: string, format: date-time }
         - name: cursor
           in: query
-          description: The `next_cursor` of the previous page; opaque.
+          description: Copy `next_cursor` from the previous page without changing it.
           schema: { type: string }
       responses:
         "200":
@@ -161,7 +185,7 @@ paths:
     get:
       tags: [Signing requests]
       operationId: getSigningRequest
-      summary: Full state with sequence
+      summary: Get a request and its latest event number
       responses:
         "200":
           description: Request
@@ -176,7 +200,7 @@ paths:
     post:
       tags: [Signing requests]
       operationId: issueSigningRequest
-      summary: Freeze the request; first signers become ready
+      summary: Issue the request so signing can begin
       description: The body is ignored. Only a draft can be issued.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -253,11 +277,16 @@ paths:
     post:
       tags: [Sessions]
       operationId: createSession
-      summary: One-use signing link for an authenticated signer
+      summary: Create a single-use link for a signed-in person
       description: |
-        Refused unless the signer is `ready` or `viewed`, the assertion email equals the signer's email (case-insensitive) and the `return_url` origin (`scheme://host[:port]`) is allowed for the application. The default email_code link is valid for 10 minutes and can be opened once; opening it starts a 30-minute ceremony bound to that browser. For app_session requests, redirect directly to the returned URL within two minutes. An app_session assertion confirms review in the calling application and verified login within 30 minutes. An app_review assertion confirms review alone. All other cases require an Inkless email code.
+        The signer must be `ready` or `viewed`. The assertion email must match the signer’s address, ignoring case. Use an allowed origin (`scheme://host[:port]`) for `return_url`.
 
-        After signing or declining, the browser is redirected to `return_url` with the query parameters `request_id` and `outcome` (`signed` | `declined`) added.
+        A default `email_code` link works once and expires in 10 minutes. Opening it starts a 30-minute session in that browser.
+
+        For `app_session` requests, redirect the browser directly to the returned URL within two minutes. Keep the fragment. An `app_session` assertion confirms document review and a verified login within 30 minutes. An `app_review` assertion confirms only the review. Inkless requires an email code unless it accepts a verified login.
+
+        After signing or declining, the signer can select **Continue** to open `return_url` with `request_id` and `outcome` (`signed` or `declined`).
+
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
@@ -323,7 +352,7 @@ paths:
     get:
       tags: [Artifacts]
       operationId: getArtifact
-      summary: Final PDF or evidence package of a completed request
+      summary: Download the signed PDF or evidence package
       description: "`final.pdf` is returned as `application/pdf`, `evidence.zip` as `application/zip`."
       responses:
         "200":
@@ -348,7 +377,7 @@ paths:
     get:
       tags: [Webhooks]
       operationId: listFailedWebhookDeliveries
-      summary: Deliveries that gave up after 72 hours
+      summary: List webhook deliveries that failed after 72 hours
       description: Up to 100 deliveries, most recently failed first. There is no pagination.
       parameters:
         - name: state
@@ -379,7 +408,9 @@ paths:
       operationId: verify
       summary: Verify a PDF, optionally with its evidence package
       description: |
-        Same report as `inkless verify`, using this deployment's trust anchors. The files are transmitted to the service and are not stored. Verify offline with the CLI to avoid sending them. Other multipart parts are ignored. With `evidence`, the report is of the package (`input: package`) and `pdf` must equal the package's `final.pdf`; without it, of the PDF alone (`input: pdf`). A failed check is reported in a 200 response, not as an error.
+        Inkless receives the files, checks them using the server's trusted keys and certificates, and returns a report without storing the uploads. To keep the files local, run `inkless verify`.
+
+        Send `pdf` alone for `input: pdf`. Add `evidence` for `input: package`. The PDF must match `final.pdf` in the ZIP. Inkless ignores other parts. Read the report even on HTTP 200 because individual checks can fail.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
@@ -436,7 +467,7 @@ paths:
   /healthz:
     get:
       operationId: health
-      summary: Liveness check
+      summary: Check whether the server is running
       security: []
       responses:
         "200":
@@ -451,13 +482,23 @@ webhooks:
       operationId: receiveEvent
       summary: Signing request event
       description: |
-        Sent to the application's webhook URL for each event of its requests, as JSON with `Content-Type: application/json` and `User-Agent: Inkless-Webhooks/1`. Redirects are not followed.
+        Inkless sends JSON to your webhook URL with `Content-Type: application/json` and `User-Agent: Inkless-Webhooks/1`. It never follows redirects.
 
-        **Verifying.** Headers follow Standard Webhooks. `webhook-id` equals the event `id`; `webhook-timestamp` is Unix seconds. The secret is `whsec_<base64>`; the HMAC key is the base64-decoded part after `whsec_`. `webhook-signature` holds space-separated entries `v1,<base64>`, one per active secret (several while a secret is being rotated), each the base64 of HMAC-SHA256 over the string `<webhook-id>.<webhook-timestamp>.<raw body>`. Accept the event when any entry matches any of your secrets, compared in constant time, and `webhook-timestamp` is within 5 minutes of your clock. Verify the raw body bytes before parsing.
+        **Check the signature before parsing the body**
 
-        **Delivery.** At least once. A response with status 200-299 within 15 seconds is success; anything else is retried with exponential backoff (10 seconds doubling, capped at 6 hours) until 72 hours after the event, then marked failed and listed by `GET /v1/webhook-deliveries?state=failed`. Events of one request are delivered in `sequence` order: a later event waits until the earlier one is delivered or failed. `request.completed` is sent only once `final.pdf` and `evidence.zip` can be downloaded.
+        1. Check that `webhook-timestamp` (Unix seconds) is within five minutes of your clock. The `webhook-id` header identifies the event.
+        2. Remove `whsec_` from your secret and base64-decode the rest to get the HMAC key.
+        3. Calculate HMAC-SHA256 over `<webhook-id>.<webhook-timestamp>.<raw body>` and base64-encode the result.
+        4. Compare in constant time with the `v1,<base64>` entries in `webhook-signature`. Spaces separate entries. During rotation, a match with any active secret is enough.
 
-        **Receiving.** Dedupe by `id`. Ignore an event whose `sequence` is not above the last one seen for the request. On a gap, reconcile with `GET /v1/signing-requests/{id}`.
+        **Handle repeated deliveries**
+
+        Use `id` to skip duplicates. Ignore events at or below the last `sequence` you saved for this request. If a number is missing, call `GET /v1/signing-requests/{id}`.
+
+        Respond with HTTP 200–299 within 15 seconds. Otherwise Inkless retries after 10 seconds, doubling the delay up to six hours. After 72 hours, check `GET /v1/webhook-deliveries?state=failed`.
+
+        Each request's events arrive in order. A later event waits until the previous delivery succeeds or runs out of retries. Both files are ready to download when `request.completed` arrives.
+
       security: []
       parameters:
         - name: webhook-id
@@ -561,7 +602,7 @@ components:
       type: object
       required: [ref, name, email]
       properties:
-        ref: { type: string, minLength: 1, maxLength: 128, description: Application's opaque id, unique within the request }
+        ref: { type: string, minLength: 1, maxLength: 128, description: Your ID for this signer. Use it once per request. }
         name: { type: string, minLength: 1, maxLength: 200 }
         email: { type: string, format: email, description: Plain address, no display name. }
         order: { type: integer, minimum: 1, description: "Defaults to the position in the list (1-based). Sequential routing: distinct values, lowest signs first." }
@@ -590,10 +631,10 @@ components:
         consent_version: { type: string, enum: [v1, v2, v3, v4], default: v1 }
         locale: { type: string, enum: [en, pt-PT], default: en, description: Language of the signing pages and consent text. }
         expires_at: { type: string, format: date-time, description: In the future and within one year }
-        external_ref: { type: string, maxLength: 256, description: The application's reference; returned as given. }
+        external_ref: { type: string, maxLength: 256, description: Inkless returns your app's reference unchanged. }
         metadata:
           type: object
-          description: Up to 8 KiB. Opaque in v1. With v2 or v4 consent supply non-overlapping signature_fields covering every signer. Coordinates are ten-thousandths of the visible rotated page from its top left.
+          description: Use up to 8 KiB. Inkless leaves v1 metadata alone. For v2 or v4 give each signer at least one signature field in `signature_fields`. Keep fields separate. Measure from the top left after rotation. Each page dimension is 10000 units.
           properties:
             signature_fields:
               type: array

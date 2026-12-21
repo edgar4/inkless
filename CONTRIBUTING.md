@@ -1,33 +1,39 @@
-# Contributing
+# Contribute to Inkless
 
-Issues and pull requests are welcome. For anything larger than a fix, open an issue first so the design can be agreed.
+For a small fix, open a pull request. For a larger change, open an issue first so we can agree on the approach. [Report security issues privately](SECURITY.md).
 
-## Rules
+## Before you start
 
-- **Synthetic data only.** Never commit real documents, personal data, credentials or private keys, including in tests, fixtures and issue reports. Use `example.test` addresses and the generators in `internal/fixture` and `internal/devpki`.
-- **Keep the evidence format stable.** `testdata/fixture/` is a committed package that must keep verifying. Format changes need a new format version and an ADR in `docs/adr/`.
-- **Record contract changes.** Changes to the API, events or CLI go in [docs/integration.md](docs/integration.md#contract-changes) with the reason, and in `api/openapi.yaml`.
-- **No `replace` directives** in `go.mod`: `go install github.com/edgar4/inkless/cmd/inkless@version` must work.
-- Prefer the standard library and small, explicit code. Comment only what the code cannot say.
+Use made-up data everywhere, including tests and issue reports. Use `example.test` addresses and generate samples with `internal/fixture` and `internal/devpki`. Never commit real documents, personal details, credentials or private keys.
+
+## What to update
+
+| If you change… | Also update… |
+| --- | --- |
+| The API, events or command line | [The API reference](api/openapi.yaml) and [upgrade notes](docs/integration.md#contract-changes). Explain why the behavior changed. |
+| The evidence format | Give it a new version and [record the decision](docs/decisions.md). The package in `testdata/fixture/` must still verify. |
+| Packages or imports between them | Add the [allowed dependencies](docs/architecture.md#dependency-rules) in `internal/arch`. |
+| Documentation | Edit the Markdown in `docs/` and add new pages to `mkdocs.yml`. |
+
+Prefer small changes and the Go standard library. Explain unusual decisions only when the code can't express them. Keep `go.mod` free of `replace` directives so `go install github.com/edgar4/inkless/cmd/inkless@version` works.
 
 ## Checks
 
-```bash
-make ci       # what CI runs: tidy check, vet, lint, race tests, coverage, govulncheck, build
-make test-db  # storage and acceptance tests on SQLite, PostgreSQL, MySQL, MinIO, OpenBao and Mailpit
-make fmt      # gofumpt and goimports
-make dss      # validate seals with EU DSS in Docker (slow on first run; also run weekly in CI)
-```
+Run `make fmt` for gofumpt and goimports, then `make ci` for module checks, vet, lint, race tests, coverage, govulncheck and the build. Fix lint findings. Any remaining `//nolint` needs the linter's name and a reason.
 
-`make test-db` runs the end-to-end signing flow on every database with the OpenBao Transit key and real SMTP to Mailpit. If ports 1025 or 8025 are taken, use `make test-db MAILPIT_PORT=18025 MAILPIT_SMTP_PORT=11025`. `make dss` seals with a development key; prefix it with `INKLESS_TEST_SIGNING_KEY=<key URL>` (and `VAULT_TOKEN` for Transit) to validate a seal made by a key provider.
+### Storage, service or signing key changes
 
-Changes to `storage/`, `internal/service/` or `internal/signer/` must pass `make test-db`, and changes to `internal/seal/` must pass `make dss`. Lint findings are fixed, not suppressed. A remaining `//nolint` names its linter and gives a reason. New packages or imports between packages need an entry in `internal/arch` ([docs/architecture.md](docs/architecture.md#dependency-rules)).
+Changes in `storage/`, `internal/service/` or `internal/signer/` must pass `make test-db`. It tests SQLite, PostgreSQL, MySQL and MinIO and signs documents with OpenBao Transit. Test mail goes to Mailpit.
 
-By contributing you agree that your contribution is licensed under the Apache License 2.0.
+If ports 1025 or 8025 are busy, run `make test-db MAILPIT_PORT=18025 MAILPIT_SMTP_PORT=11025`.
+
+### PDF seal changes
+
+Changes in `internal/seal/` must pass `make dss`. This runs EU DSS in Docker and can take a while the first time. CI also runs it weekly. It uses a development key by default. To test a real provider, set `INKLESS_TEST_SIGNING_KEY` to the key URL and supply `VAULT_TOKEN` for Transit.
 
 ## Documentation
 
-Edit the Markdown in `docs/`. Add new pages to the navigation in `mkdocs.yml`. To preview the site, run these commands from the repository root in a Python virtual environment.
+From the repository root, activate a Python virtual environment and run the following commands.
 
 ```bash
 pip install mkdocs-material==9.8.3 mkdocs==1.6.1
@@ -35,3 +41,7 @@ mkdocs serve
 ```
 
 Open the local address printed by MkDocs. Run `mkdocs build --strict` to check links before opening a pull request.
+
+## License
+
+By contributing, you agree to license your contribution under the [Apache License 2.0](LICENSE).

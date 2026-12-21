@@ -1,40 +1,32 @@
-# ADR 0007: Strict PAdES baseline B-T seal
+# How the PDF seal meets PAdES baseline B-T
 
-Status: accepted, date 2026-11-28
+Decision 0007 · Accepted 2026-11-28
 
-## Decision
+The PDF library put `signing-time` in the signature and fixed the signature format to a value outside the profile we needed. We kept its PDF layout code and changed how the signature is written. That avoided maintaining a copy of about 1,500 lines and kept `go install ...@version` working without a `replace` directive.
 
-pdfsign still builds the incremental update (summary page, signature field, DocMDP, xref) and reserves the signature slot. `internal/seal/cades.go` then replaces the signature:
+## How Inkless creates the seal
 
-- `/SubFilter /adbe.pkcs7.detached` is overwritten in place with `/SubFilter /ETSI.CAdES.detached` (same length, so offsets and the byte range are unchanged).
-- The CMS is built by Inkless over the existing byte range (whole file except `/Contents`). Signed attributes: content-type, message-digest, ESS signing-certificate-v2. No `signing-time`; the claimed time is the signature dictionary's `/M`.
-- The RFC 3161 token over the signature value is added as the `signature-time-stamp` unsigned attribute, via `internal/tsa`.
-- pdfsign gets a placeholder signer and no TSA URL, so the real key signs once and `/M` is written. The slot is enlarged for the token.
-- Any `crypto.Signer` with an ECDSA (P-256, SHA-256) or RSA (PKCS#1 v1.5, SHA-256) certificate works.
+1. pdfsign reserves space for the signature and timestamp. It adds the summary, signature field, DocMDP permissions and cross-reference table in one update. A placeholder signer and no TSA URL let pdfsign write `/M` while the real key signs just once.
+2. `internal/seal/cades.go` changes `/SubFilter /adbe.pkcs7.detached` to `/SubFilter /ETSI.CAdES.detached`. They take up the same space, so file offsets stay valid.
+3. Inkless signs every byte outside `/Contents`. The signed CMS attributes are content-type, message-digest and ESS signing-certificate-v2. The claimed time lives in `/M`.
+4. `internal/tsa` obtains an RFC 3161 token for the signature value. Inkless adds it as the unsigned `signature-time-stamp` attribute.
 
-Reason: pdfsign controls the CMS it writes, and the `digitorus/pkcs7` version first used always added `signing-time`. pdfsign also hard-codes the SubFilter. Upstream patches and `replace` are out of scope (`go install ...@version` must work). A fork of pdfsign's sign package (about 1500 lines) was rejected as more code to carry.
+The code accepts `crypto.Signer` with ECDSA P-256 or RSA PKCS#1 v1.5, both with SHA-256. [Production uses P-256](0008-one-kms-key.md).
 
 ## Checks
 
-- `internal/seal` tests (ECDSA and RSA): exactly one `ETSI.CAdES.detached`, no `adbe.pkcs7.detached`, signed attribute OIDs are exactly the three above, the only unsigned attribute is signature-time-stamp, `/M` present, byte range covers the whole file, final PDF starts with the original bytes, two pages.
-- pdfsign's verifier accepts the ECDSA seal: signature valid, trusted, timestamp valid and trusted.
-- `qpdf --check` passes. `pdfsig` reports "ETSI.CAdES.detached", "Total document signed", "Signature is Valid".
-- `verify/` does not inspect the SubFilter, so it accepts both. The rc.1 compatibility fixture (`testdata/compat/v0.1.0-rc.1`) uses the old SubFilter and still verifies.
-- EU DSS (below).
+The seal tests check both layouts. The example must have two pages, start with the original bytes and cover the entire file. It must include `/M`, exactly one new format marker, no old marker and only the attributes listed above.
+
+pdfsign verifies the ECDSA signature and timestamp. `qpdf --check` passes and `pdfsig` reports a valid signature over the whole document. The RSA tests only check structure. The Inkless verifier accepts both format markers so `testdata/compat/v0.1.0-rc.1` still verifies.
 
 ## EU DSS validation
 
-`make dss` (and the weekly `dss` workflow, also runnable by hand) builds the European Commission's DSS demonstration webapp 6.5.1 from its tagged source (`esig/dss-demonstrations`, commit `3c79488`) and validates two seals through its REST API: the committed fixture and a fresh `examples/e2e` run. The development seal and TSA roots are configured as trust anchors. DSS's default validation policy is used with one change: revocation data availability is a warning instead of a failure, because the development CAs publish no CRL or OCSP. A production CA does, and DSS then fetches it.
+Run `make dss` or the weekly `dss` workflow to check a saved package and a fresh `examples/e2e` run against the European Commission's DSS demonstration app. The original run built version 6.5.1 from `esig/dss-demonstrations` commit `3c79488` and used its REST API.
 
-Result on 2026-11-29, both files:
+The test trusts the development seal and timestamp roots. The test issuers publish no revocation records, so the only policy change treats unavailable revocation data as a warning. A production issuer can publish records for DSS to fetch.
 
-- Signature format `PAdES-BASELINE-T`, indication `TOTAL_PASSED`.
-- Signature timestamp `PASSED`. The best signature time is the TSA's `genTime`, so DSS uses the timestamp as proof of existence.
-- Remaining warnings: no authority information access, revocation information access or revocation data in the development certificates.
-- Qualification: not qualified, because the development CAs are not on an EU trusted list (expected; see [key-management.md](../key-management.md#seal-certificate)).
+### Results on 2026-11-29
 
-No change to the seal was needed. A modified byte in the signed range gives `TOTAL_FAILED` / `HASH_FAILURE`, so the check fails closed. Without trust anchors, DSS reports `INDETERMINATE` / `NO_CERTIFICATE_CHAIN_FOUND` and "key size unknown", which is what any verifier sees for a private CA it has not been given.
+Both files returned `PAdES-BASELINE-T` and `TOTAL_PASSED`. The timestamp returned `PASSED`. DSS used the authority's `genTime` as the best signature time. It warned about missing issuer and revocation information. The test issuers aren't on EU trusted lists, so these seals have no qualified status. See [certificate choices](../key-management.md#seal-certificate).
 
-## Gap
-
-Production seals with ECDSA P-256 ([ADR 0008](0008-one-kms-key.md)); the ECDSA path is verified cryptographically in tests, by pdfsig and by DSS. The RSA path is checked structurally, not cryptographically, by the tests.
+Changing a signed byte produced `TOTAL_FAILED` and `HASH_FAILURE`. Removing the trusted roots produced `INDETERMINATE`, `NO_CERTIFICATE_CHAIN_FOUND` and “key size unknown”.
