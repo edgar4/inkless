@@ -85,3 +85,10 @@ func TestInspectSharedKidsBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestInspectRejectsSealPlaceholder(t *testing.T) {
+	b := fixture.SyntheticPDF("/ByteRange[0 ********** ********** **********]")
+	if _, err := Inspect(b, DefaultLimits); !errors.Is(err, ErrUnsealable) {
+		t.Fatalf("err = %v, want ErrUnsealable", err)
+	}
+}

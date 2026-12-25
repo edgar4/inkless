@@ -3,9 +3,7 @@ package server_test
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -458,7 +456,6 @@ func verifyAPI(t *testing.T, apiKey string, pdf, pkg []byte) (int, verify.Report
 	req, _ := http.NewRequest(http.MethodPost, env.URL+"/v1/verify", &body)
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", w.FormDataContentType())
-	req.Header.Set("Idempotency-Key", client.IdempotencyKey())
 	code, _, b := send(t, req)
 	var rep verify.Report
 	_ = json.Unmarshal(b, &rep)
@@ -620,6 +617,7 @@ func testUploadRejects(t *testing.T) {
 		want   int
 		code   string
 	}{
+		"no digest": {fixture.SyntheticPDF("x"), "application/pdf", "", 201, ""},
 		"not pdf":   {[]byte("hello"), "application/pdf", "", 422, "pdf_malformed"},
 		"wrong ct":  {fixture.SyntheticPDF("x"), "text/plain", "", 415, ""},
 		"digest":    {fixture.SyntheticPDF("x"), "application/pdf", strings.Repeat("0", 64), 422, "document_digest_mismatch"},
@@ -634,11 +632,9 @@ func testUploadRejects(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer "+creds.APIKey)
 			req.Header.Set("Content-Type", tc.ctype)
 			req.Header.Set("Idempotency-Key", client.IdempotencyKey())
-			if tc.digest == "" {
-				sum := sha256.Sum256(tc.body)
-				tc.digest = hex.EncodeToString(sum[:])
+			if tc.digest != "" {
+				req.Header.Set("X-Expected-Sha256", tc.digest)
 			}
-			req.Header.Set("X-Expected-Sha256", tc.digest)
 			code, _, b := send(t, req)
 			var e struct{ Error client.Error }
 			_ = json.Unmarshal(b, &e)
@@ -893,18 +889,14 @@ func testPlacedSignatures(t *testing.T) {
 		{Signer: "b", Page: 1, X: 9000, Width: 2400, Height: 700},
 		a,
 	} {
-		if err = in.SetSignatureFields([]client.SignatureField{a, bad}); err != nil {
-			t.Fatal(err)
-		}
+		in.SignatureFields = []client.SignatureField{a, bad}
 		if _, err = c.CreateSigningRequest(ctx, in, client.IdempotencyKey()); err == nil {
 			t.Fatalf("accepted invalid field %+v", bad)
 		}
 	}
 	second := a
 	second.Page = 2
-	if err = in.SetSignatureFields([]client.SignatureField{a, second, b}); err != nil {
-		t.Fatal(err)
-	}
+	in.SignatureFields = []client.SignatureField{a, second, b}
 	r, err := c.CreateSigningRequest(ctx, in, client.IdempotencyKey())
 	if err != nil {
 		t.Fatal(err)
@@ -975,15 +967,18 @@ func testAppSession(t *testing.T) {
 			{Ref: "a", Name: "Demo", Email: "demo-session@example.test"},
 		},
 	}
+	in.ConsentVersion = "v1"
 	if _, err = c.CreateSigningRequest(ctx, in, client.IdempotencyKey()); err == nil {
-		t.Fatal("accepted old consent")
+		t.Fatal("accepted email_code consent")
 	}
-	if err = in.SetSignatureFields([]client.SignatureField{{Signer: "a", Page: 1, Width: 2400, Height: 700}}); err != nil {
-		t.Fatal(err)
+	in.ConsentVersion = ""
+	if plain, perr := c.CreateSigningRequest(ctx, in, client.IdempotencyKey()); perr != nil || plain.ConsentVersion != "v3" {
+		t.Fatalf("default consent: %+v %v", plain, perr)
 	}
+	in.SignatureFields = []client.SignatureField{{Signer: "a", Page: 1, Width: 2400, Height: 700}}
 	r, err := c.CreateSigningRequest(ctx, in, client.IdempotencyKey())
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || r.ConsentVersion != "v4" {
+		t.Fatalf("field consent: %+v %v", r, err)
 	}
 	r, err = c.Issue(ctx, r.ID, client.IdempotencyKey())
 	if err != nil {

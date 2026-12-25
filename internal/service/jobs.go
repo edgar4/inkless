@@ -19,7 +19,7 @@ import (
 
 // Run executes the background jobs every interval until ctx ends. Expiry,
 // sealing and webhook delivery run independently, so a slow job does not
-// delay the others.
+// delay the others. Sealing also starts as soon as a request completes.
 func (s *Service) Run(ctx context.Context, every time.Duration) {
 	var wg sync.WaitGroup
 	for _, job := range s.jobs() {
@@ -32,6 +32,7 @@ func (s *Service) Run(ctx context.Context, every time.Duration) {
 				case <-ctx.Done():
 					return
 				case <-t.C:
+				case <-job.wake:
 				}
 			}
 		})
@@ -39,26 +40,21 @@ func (s *Service) Run(ctx context.Context, every time.Duration) {
 	wg.Wait()
 }
 
-// Tick runs every job once.
-func (s *Service) Tick(ctx context.Context) {
-	for _, job := range s.jobs() {
-		s.runJob(ctx, job.name, job.run)
-	}
-}
-
 type job struct {
 	name string
 	run  func(context.Context) error
+	// wake, if set, runs the job before its next tick.
+	wake <-chan struct{}
 }
 
 func (s *Service) jobs() []job {
 	return []job{
 		{"expire", func(ctx context.Context) error {
 			return errors.Join(s.ExpireDue(ctx), s.pruneIdempotency(ctx))
-		}},
-		{"finalize", s.finalizePending},
-		{"webhooks", s.DeliverWebhooks},
-		{"invites", s.SendInvites},
+		}, nil},
+		{"finalize", s.finalizePending, s.wake},
+		{"webhooks", s.DeliverWebhooks, nil},
+		{"invites", s.SendInvites, nil},
 	}
 }
 

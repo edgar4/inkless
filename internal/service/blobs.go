@@ -17,13 +17,9 @@ func (s *Service) putBlob(ctx context.Context, b []byte) (string, error) {
 	return sum, nil
 }
 
-// getBlob returns the bytes whose SHA-256 is sum, or legacy when a row
-// written before the blob store still holds them. It fails if the stored
+// getBlob returns the bytes whose SHA-256 is sum. It fails if the stored
 // bytes do not match sum.
-func (s *Service) getBlob(ctx context.Context, sum string, legacy []byte) ([]byte, error) {
-	if len(legacy) > 0 {
-		return legacy, nil
-	}
+func (s *Service) getBlob(ctx context.Context, sum string) ([]byte, error) {
 	b, err := s.cfg.Blobs.Get(ctx, blob.Key(sum))
 	if err != nil {
 		return nil, fmt.Errorf("read blob: %w", err)

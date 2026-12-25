@@ -7,9 +7,8 @@
 //
 //	go run ./examples/client [FILE.pdf]
 //
-// Settings come from the environment or .inkless/dev.env. Start inkless dev
-// with -webhook-url http://localhost:3000/webhooks to also receive and
-// verify webhooks.
+// Settings come from the environment or .inkless/dev.env. To receive
+// webhooks, see examples/receiver.
 package main
 
 import (
@@ -62,9 +61,6 @@ func run(ctx context.Context, c *client.Client, ln net.Listener, origin string, 
 	mux.HandleFunc("GET /done", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "Thanks for signing. You can close this tab.")
 	})
-	if secret := client.Getenv("INKLESS_WEBHOOK_SECRET"); secret != "" {
-		mux.Handle("POST /webhooks", webhookHandler([]string{secret}))
-	}
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 	defer func() { _ = srv.Close() }()
@@ -83,21 +79,4 @@ func run(ctx context.Context, c *client.Client, ln net.Listener, origin string, 
 		log.Printf("saved %s", name)
 	}
 	return nil
-}
-
-func webhookHandler(secrets []string) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-		if err != nil {
-			http.Error(w, "read body", http.StatusBadRequest)
-			return
-		}
-		ev, err := client.VerifyWebhook(secrets, r.Header, body, time.Now())
-		if err != nil {
-			http.Error(w, "invalid signature", http.StatusBadRequest)
-			return
-		}
-		log.Printf("event %s for request %s", ev.Type, ev.RequestID) //nolint:gosec // event fields were authenticated by VerifyWebhook
-		w.WriteHeader(http.StatusNoContent)
-	})
 }

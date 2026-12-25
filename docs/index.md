@@ -15,23 +15,6 @@ Let people sign PDFs from your app and keep the files on your own server. The si
 | Check or back up a running server | [Run inkless doctor](operations.md#deployment) or [back up and restore](operations.md#back-up-and-restore) |
 | Check a file someone sent me | [Verify a PDF or ZIP](verification.md) |
 | Update an existing installation | [Read the upgrade notes](integration.md#contract-changes) |
-| Understand the code | [Follow a request](architecture.md) or [browse design decisions](decisions.md) |
-
-## Try signing a lease
-
-With Go 1.27 or later, run this in a terminal. There's nothing to configure.
-
-```bash
-go install github.com/edgar4/inkless/cmd/inkless@latest
-inkless dev
-```
-
-Open the link it prints to sign a sample lease. The email code appears in the terminal. The [quick start](quickstart.md) continues from here, and shows the same steps with Docker.
-
-## How signing works in your app
-
-Your app sends Inkless a PDF and the names and email addresses of the people who need to sign. Inkless can email each person a link, or your app can send them from its own pages. Each person enters an email code, opens the full document and chooses whether to sign.
-
-Once everyone signs, Inkless seals the PDF and gets a timestamp. Your app receives a notification and can download both files.
+| Understand the code | [Follow a request](architecture.md) |
 
 [See the signing flow diagram](architecture.md#how-the-parts-fit-together)

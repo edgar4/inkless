@@ -46,7 +46,16 @@ var DefaultLimits = Limits{MaxBytes: 20 << 20, MaxPages: 200}
 
 // Inspect validates b against l and returns its page count. It returns one of
 // the Err values when b is rejected and never panics on malformed input.
-func Inspect(b []byte, l Limits) (pages int, err error) {
+func Inspect(b []byte, l Limits) (int, error) {
+	pages, err := structure(b, l)
+	if err == nil && seal.Check(context.Background(), b) != nil {
+		return 0, ErrUnsealable
+	}
+	return pages, err
+}
+
+// structure is Inspect without the trial seal.
+func structure(b []byte, l Limits) (pages int, err error) {
 	if int64(len(b)) > l.MaxBytes {
 		return 0, ErrTooLarge
 	}
@@ -87,9 +96,6 @@ func Inspect(b []byte, l Limits) (pages int, err error) {
 	}
 	if pages > l.MaxPages {
 		return 0, ErrTooManyPages
-	}
-	if err := seal.Check(context.Background(), b); err != nil {
-		return 0, ErrUnsealable
 	}
 	return pages, nil
 }

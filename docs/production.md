@@ -228,17 +228,21 @@ Copy the folder to the host. Point the domain at the host and open ports 80 and 
 cp .env.example .env && chmod 600 .env
 ```
 
-Fill in `.env`. Set `VAULT_TOKEN` for Transit. Use the AWS settings for AWS KMS or S3. With an instance role, leave the access keys empty.
+Fill in `.env`. Inkless receives every setting in it, including `INKLESS_DATABASE_URL` for your own [database server](#6-database-and-document-storage). Set `VAULT_TOKEN` for Transit. Use the AWS settings for AWS KMS or S3. With an instance role, leave the access keys empty.
 
-For a key file, set `INKLESS_SIGNING_KEY=file:/run/secrets/seal.key`, add `- ./secrets/seal.key:/run/secrets/seal.key:ro` under the `inkless` volumes in `compose.yaml`, and make the file readable by the container user only: `sudo chown 65532 secrets/seal.key && sudo chmod 400 secrets/seal.key`.
+For a key file, set `INKLESS_SIGNING_KEY=file:/run/secrets/seal.key`. Copy `seal.key` into the folder on the host, then move it into `secrets/`, readable by the container user only. Compose mounts that folder at `/run/secrets`.
+
+```bash
+sudo install -d -m 700 -o 65532 secrets && sudo install -m 400 -o 65532 seal.key secrets/seal.key && rm seal.key
+```
 
 ### Start Inkless
 
-Replace the sample app addresses. Save the API key and webhook secret as soon as `apps create` prints them. You only see them once.
+Replace the sample app addresses. Save the API key and webhook secret as soon as `apps create` prints them. You only see them once. If `chain.pem` doesn't end in its root certificate, add `-seal-ca /keys/seal-ca.pem` to `keys publish`.
 
 ```bash
 docker compose run --rm inkless keys publish -list /keys/keys.json -chain /keys/chain.pem \
-  -seal-ca /keys/seal-ca.pem -tsa-ca /keys/tsa-ca.pem
+  -tsa-ca /keys/tsa-ca.pem
 docker compose run --rm inkless apps create -name "My App" -origin https://app.example.test \
   -webhook-url https://app.example.test/hooks
 docker compose up -d

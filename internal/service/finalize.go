@@ -29,7 +29,6 @@ func (s *Service) Finalize(ctx context.Context, id string) error {
 	defer s.finalizing.Delete(id)
 	var v *client.SigningRequest
 	var appName string
-	var original, legacy []byte
 	var events []evidence.Event
 	err := s.tx(ctx, func(x storage.Tx) error {
 		v = nil
@@ -49,13 +48,6 @@ func (s *Service) Finalize(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		d, err := x.Document(ctx, r.DocumentID)
-		if err != nil {
-			return err
-		}
-		if legacy, err = x.DocumentContent(ctx, r.DocumentID); err != nil {
-			return err
-		}
 		stored, err := x.Events(ctx, id)
 		if err != nil {
 			return err
@@ -66,14 +58,14 @@ func (s *Service) Finalize(ctx context.Context, id string) error {
 				return fmt.Errorf("decode event: %w", err)
 			}
 		}
-		appName, v = a.Name, view(r, d, false)
+		appName, v = a.Name, view(r)
 		return nil
 	})
 	if err != nil || v == nil {
 		return err
 	}
 
-	original, err = s.getBlob(ctx, v.Document.SHA256, legacy)
+	original, err := s.getBlob(ctx, v.Document.SHA256)
 	if err != nil {
 		return err
 	}

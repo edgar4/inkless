@@ -1,5 +1,5 @@
 // Package evidence defines the Inkless evidence package (evidence.zip):
-// its types, canonicalisation, event hash chain, key list and builder.
+// its types, canonicalisation, event hash chain and key list.
 // See docs/evidence-format.md.
 package evidence
 

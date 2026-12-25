@@ -11,7 +11,7 @@ Use made-up data everywhere, including tests and issue reports. Use `example.tes
 | If you change… | Also update… |
 | --- | --- |
 | The API, events or command line | [The API reference](api/openapi.yaml) and [upgrade notes](docs/integration.md#contract-changes). Explain why the behavior changed. |
-| The evidence format | Give it a new version and [record the decision](docs/decisions.md). The package in `testdata/fixture/` must still verify. |
+| The evidence format | Give it a new version and [record the decision](docs/adr). The package in `testdata/fixture/` must still verify. |
 | Packages or imports between them | Add the [allowed dependencies](docs/architecture.md#dependency-rules) in `internal/arch`. |
 | Documentation | Edit the Markdown in `docs/` and add new pages to `mkdocs.yml`. |
 
@@ -19,11 +19,11 @@ Prefer small changes and the Go standard library. Explain unusual decisions only
 
 ## Checks
 
-Run `make fmt` for gofumpt and goimports, then `make ci` for module checks, vet, lint, race tests, coverage, govulncheck and the build. Fix lint findings. Any remaining `//nolint` needs the linter's name and a reason.
+Run `make fmt` for gofumpt and goimports, then `make ci` for module, format and lint checks, race tests, coverage, govulncheck, the build and an image scan. It needs Docker. Fix lint findings. Any remaining `//nolint` needs the linter's name and a reason.
 
 ### Storage, service or signing key changes
 
-Changes in `storage/`, `internal/service/` or `internal/signer/` must pass `make test-db`. It tests SQLite, PostgreSQL, MySQL and MinIO and signs documents with OpenBao Transit. Test mail goes to Mailpit.
+Changes in `storage/`, `internal/service/` or `internal/signer/` must pass `make test-db`. It tests SQLite, PostgreSQL, MySQL and MinIO and signs documents with OpenBao Transit. It also enforces the coverage minimum; CI runs it on every pull request. Test mail goes to Mailpit.
 
 If ports 1025 or 8025 are busy, run `make test-db MAILPIT_PORT=18025 MAILPIT_SMTP_PORT=11025`.
 

@@ -6,28 +6,27 @@ For a first installation, follow [production setup](production.md). For an exist
 
 ## Server settings
 
-Set environment variables before starting `inkless serve`. There is no configuration file. A production server needs a public HTTPS address, signing key, mail relay and timestamp service.
+Set environment variables before starting `inkless serve` or `inkless dev`. There is no configuration file. With the [deployment templates](production.md#7-run), put them in `.env`. `serve` needs a public HTTPS address, signing key, mail relay and timestamp service, and `dev` needs none of them.
 
 | Variable | Default | When to set it |
 |---|---|---|
 | `INKLESS_DATABASE_URL` | `sqlite:inkless.db` (`sqlite:.inkless/dev.db` for `inkless dev`) | `postgres://...` or `mysql://...` for more than one instance |
 | `INKLESS_BLOB_URL` | `file:blobs` (`/data/blobs` in the Docker image, `.inkless/blobs` for `inkless dev`) | `s3://bucket[/prefix]?region=...` for more than one instance. Use `file:` for one instance |
-| `INKLESS_ADDR` | `127.0.0.1:8080` locally, otherwise `:8080` | Choose the address and port the server listens on. |
-| `INKLESS_DEV` | `false` (`true` for `inkless dev`) | Set to `true` to let a development container listen outside its own loopback address. |
+| `INKLESS_ADDR` | `:8080` (`127.0.0.1:8080` for `inkless dev`) | Choose the address and port the server listens on. |
 | `INKLESS_WEBHOOK_PRIVATE` | `false` | `true` lets production webhooks reach private (10/8, 172.16/12, 192.168/16, fc00::/7) and shared (100.64/10) addresses, for receivers on an internal network |
-| `INKLESS_PUBLIC_URL` | `http://<listen host>:<port>` (`localhost` for an unspecified host) | required, `https://` |
-| `INKLESS_SIGNING_KEY` | unset: development keys | required: a P-256 key URL, `transit://host:8200/transit/seal`, `awskms:alias/inkless` or `file:/run/secrets/seal.key` ([key providers](key-management.md#key-providers)) |
-| `INKLESS_SMTP_URL` | unset: log mailer | required: `smtp://user:pass@host:587?from=address` (STARTTLS) or `smtps://` |
-| `INKLESS_TSA_URL` | built-in test TSA | required: `https://` RFC 3161 TSA URL |
+| `INKLESS_PUBLIC_URL` | for `inkless dev`, `http://<listen host>:<port>` (`localhost` for an unspecified host) | required, `https://` |
+| `INKLESS_SIGNING_KEY` | for `inkless dev`, development keys | required: a P-256 key URL, `transit://host:8200/transit/seal`, `awskms:alias/inkless` or `file:/run/secrets/seal.key` ([key providers](key-management.md#key-providers)) |
+| `INKLESS_SMTP_URL` | for `inkless dev`, the log mailer | required: `smtp://user:pass@host:587?from=address` (STARTTLS) or `smtps://` |
+| `INKLESS_TSA_URL` | for `inkless dev`, the built-in test TSA | required: `https://` RFC 3161 TSA URL |
 | `INKLESS_TRUST_PROXY` | `false` | Use `true` only with a trusted proxy. Values must pass `strconv.ParseBool`. |
 
 ### How to tell which mode is running
 
-With no `INKLESS_SIGNING_KEY` and a local public host (`localhost`, `127.0.0.1`, `::1`, `*.localhost` or `*.test`), Inkless runs in development mode. It saves test keys in the database on first start, serves a test timestamp authority at `/dev/tsa` and allows local webhook receivers.
+`inkless serve` runs in production mode and refuses to start until the four required settings are in place. `inkless dev` runs in development mode: it saves test keys in the database on first start, serves a test timestamp authority at `/dev/tsa` and allows local webhook receivers. It refuses a signing key and any public host other than `localhost`, `127.0.0.1`, `::1`, `*.localhost` or `*.test`.
 
-`inkless dev` takes the same settings but refuses to start outside development mode. On top of `serve`, it creates or reuses a dev app, writes its settings to `.inkless/dev.env` (readable only by you) and prints a sample signing link.
+`inkless dev` also creates or reuses a dev app, writes its settings to `.inkless/dev.env` (readable only by you) and prints a sample signing link.
 
-By default, the server listens only on this computer and writes email codes and invitation links to the log with the recipient partly hidden. Set `INKLESS_SMTP_URL` to send mail instead. Development mode refuses a database that contains published production keys. Setting `INKLESS_DEV=true` only changes where a development server can listen.
+By default, `inkless dev` listens only on this computer and writes email codes and invitation links to the log with the recipient partly hidden. Set `INKLESS_SMTP_URL` to send mail instead. Development mode refuses a database that contains published production keys.
 
 ### Email and AWS credentials
 
@@ -38,7 +37,8 @@ AWS KMS and S3 use the AWS SDK's usual credentials and region settings. You can 
 ### Which commands need database access?
 
 - `inkless apps` manages app registrations, keys and webhook secrets. Use `create`, `list`, `update`, `rotate-key` or `rotate-secret`. When `INKLESS_DATABASE_URL` is unset and `.inkless/dev.db` exists, it uses the `inkless dev` database, and a command without an app ID uses the dev app.
-- `inkless keys publish` and `inkless keys trust` also use `INKLESS_DATABASE_URL`. Like the app commands, they need no access to the document store.
+- `inkless keys publish` and `inkless keys trust` use the same database. Like the app commands, they need no access to the document store.
+- `inkless blobs gc` and `inkless doctor` use the same database and `INKLESS_BLOB_URL`. Next to `inkless dev`, they use its documents in `.inkless/blobs`.
 - [`inkless api`](integration.md#cli) calls a running server using `INKLESS_API_KEY` and `INKLESS_API_URL`. Unset values come from `.inkless/dev.env`, and the address defaults to `http://127.0.0.1:8080`.
 
 Inkless creates its secret for hashing email codes on first start. Keep it with the rest of the database when you move or restore a server.
@@ -120,7 +120,7 @@ For example: `INKLESS_DATABASE_URL='postgres://postgres@postgres:5432/postgres?s
 
 ### What happens on startup
 
-Each driver includes its own database updates. Inkless tracks them in `inkless_migrations` and applies them under a lock (a PostgreSQL advisory lock or MySQL `GET_LOCK`). Each file runs in a transaction. If an update fails, Inkless tries again on the next start. **Check MySQL before restarting** because it commits schema changes one statement at a time and may have applied part of a file.
+SQLite and PostgreSQL share one set of database updates, and MySQL has its own. Inkless tracks them in `inkless_migrations` and applies them under a lock (a PostgreSQL advisory lock or MySQL `GET_LOCK`). Each file runs in a transaction. If an update fails, Inkless tries again on the next start. **Check MySQL before restarting** because it commits schema changes one statement at a time and may have applied part of a file.
 
 During normal use, Inkless checks versions before saving changes. Repeated conflicts return `409 conflict`. Workers reserve each webhook or sealing job for two minutes. See [how simultaneous updates work](architecture.md#concurrency).
 
@@ -128,7 +128,7 @@ Back up requests, events, personal data, app credentials, the code secret and pu
 
 ### Writing a driver
 
-Implement `storage.Store` and register it from `init` with `storage.Register("scheme", open)`. A driver for a `database/sql` database can reuse `storage/sqlstore` and supply a `Dialect` and migrations, as the three built-in drivers do. Run `storagetest.Run` from the driver's tests. Every driver must pass that suite, including its concurrency cases.
+Implement `storage.Store` and register it from `init` with `storage.Register("scheme", open)`. A driver for a `database/sql` database can reuse `storage/sqlstore` and supply a `Dialect`, with its own migrations if the built-in schema doesn't fit, as the MySQL driver does. Run `storagetest.Run` from the driver's tests. Every driver must pass that suite, including its concurrency cases.
 
 ## Document storage
 
@@ -145,7 +145,7 @@ Inkless checks the digest every time it reads a file. If the contents don't matc
 
 Use an instance or task role, `AWS_PROFILE` or `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Keep credentials out of the URL.
 
-Grant `s3:GetObject`, `s3:PutObject` and `s3:ListBucket`. Without the last permission, a missing object looks like an access error. Only cleanup needs `s3:DeleteObject`.
+For the permissions to grant, see the [S3 policy](production.md#s3).
 
 <a id="back-up-documents-and-records-together"></a>
 
@@ -155,7 +155,7 @@ A database row alone can't restore a PDF. Back up the database and file store to
 
 With S3 or a managed database, use their own backups instead, taken at the same time. On disk, use an encrypted volume. On S3, block public access and use bucket encryption with a KMS key (SSE-KMS). Choose versioning or replication to match your retention policy. If your data must stay in the EU, keep the bucket and database in the same EU region.
 
-If you upgraded from a v0.1.0 release candidate, older files still live in the database. The migration makes the old content columns optional. New files go to the document store.
+Inkless no longer reads PDFs that a v0.1.0 release candidate saved inside the database. Every later version keeps them in the document store.
 
 ### Clean up unused files
 

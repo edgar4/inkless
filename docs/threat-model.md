@@ -51,7 +51,7 @@ A six-digit code goes to the signer's address, works once in that session and ex
 
 ### Someone swaps a PDF or signs while you revoke
 
-Inkless compares the upload with `X-Expected-SHA256` and keeps the original fixed. By default the signer must open the full file. A preview is insufficient. If your app confirms review, it must show every page and check the digest itself.
+Inkless compares the upload with `X-Expected-SHA256`, if you send it, and keeps the original fixed. By default the signer must open the full file. A preview is insufficient. If your app confirms review, it must show every page and check the digest itself.
 
 Inkless rechecks the request, deadline, signing order, session, verification and document digest before saving a decision. If another change gets there first, Inkless retries or returns HTTP 409. Tests cover SQLite, PostgreSQL and MySQL.
 
@@ -93,7 +93,7 @@ The verifier uses the newest supplied list signed by the trusted root. Supply a 
 
 ### A deployment uses the wrong settings or image
 
-For a non-local URL, Inkless requires HTTPS, a signing key, an HTTPS timestamp service and an SMTP relay with TLS. It checks the seal certificate at startup. Development mode refuses a database with published production keys and listens only locally unless `INKLESS_DEV=true`.
+`inkless serve` requires HTTPS, a signing key, an HTTPS timestamp service and an SMTP relay with TLS. It checks the seal certificate at startup. `inkless dev` refuses a signing key, a non-local public URL and a database with published production keys, and listens only locally unless `INKLESS_ADDR` says otherwise.
 
 The build records dependencies in `go.sum` and `tools/go.sum`, pins base images by digest and Actions by commit, and uses `-trimpath`. Releases include a cosign signature, software inventory and build record. CI runs govulncheck, gosec and Trivy. High or critical image findings fail the scan.
 

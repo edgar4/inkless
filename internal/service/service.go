@@ -90,8 +90,10 @@ type Service struct {
 	tsa        *tsa.Client
 	log        *slog.Logger
 	finalizing sync.Map
-	webhooks   *http.Client
-	backoff    backoff
+	// wake starts the finalize job without waiting for its next tick.
+	wake     chan struct{}
+	webhooks *http.Client
+	backoff  backoff
 	// Now is the clock.
 	Now func() time.Time
 }
@@ -107,7 +109,10 @@ func New(db storage.Store, cfg Config) *Service { //nolint:gocritic // hugeParam
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	return &Service{db: db, cfg: cfg, tsa: &tsa.Client{URL: cfg.TSAURL, HTTP: cfg.HTTP}, log: cfg.Logger, webhooks: webhookClient(cfg.HTTP, cfg.Development, cfg.WebhookPrivate), Now: time.Now}
+	return &Service{
+		db: db, cfg: cfg, tsa: &tsa.Client{URL: cfg.TSAURL, HTTP: cfg.HTTP}, log: cfg.Logger, wake: make(chan struct{}, 1),
+		webhooks: webhookClient(cfg.HTTP, cfg.Development, cfg.WebhookPrivate), Now: time.Now,
+	}
 }
 
 func (s *Service) now() time.Time { return s.Now().UTC().Truncate(time.Microsecond) }

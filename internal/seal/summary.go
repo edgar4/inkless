@@ -179,7 +179,7 @@ func pdfText(s string) []byte {
 	var out bytes.Buffer
 	for i := 0; i < len(enc); i++ {
 		switch c := enc[i]; c {
-		case '(', ')', '\\':
+		case '(', ')', '\\', '[':
 			out.WriteByte('\\')
 			out.WriteByte(c)
 		default:

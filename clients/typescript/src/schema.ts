@@ -17,7 +17,7 @@ export interface paths {
          * Store a PDF to be signed
          * @description Send a PDF with `Content-Type: application/pdf`. To combine several PDFs, send one `pdf` part per file using `multipart/form-data`. Inkless keeps their order and checks each file and the combined result. If one fails, the error names that part.
          *
-         *     Calculate `X-Expected-SHA256` over the entire request body. The whole body counts toward the 20 MiB limit. Inkless rejects mismatched digests, encrypted files, malformed files, existing signatures, PDFs it can't seal and PDFs over 20 MiB or 200 pages.
+         *     To have Inkless check that the upload arrived intact, send `X-Expected-SHA256`, calculated over the entire request body. The whole body counts toward the 20 MiB limit. Inkless rejects mismatched digests, encrypted files, malformed files, existing signatures, PDFs it can't seal and PDFs over 20 MiB or 200 pages.
          */
         post: operations["uploadDocument"];
         delete?: never;
@@ -382,10 +382,12 @@ export interface components {
              */
             invite_by_email?: boolean;
             /**
-             * @default v1
+             * @description Leave it out and Inkless picks the consent text: `v1` for `email_code`, `v3` for `app_session`, and `v2` or `v4` when you send `signature_fields`.
              * @enum {string}
              */
             consent_version?: "v1" | "v2" | "v3" | "v4";
+            /** @description Where each signer's drawn signature goes. Give every signer at least one field; each signer then has to draw to sign. Keep fields separate. Measure from the top left after rotation. Each page dimension is 10000 units. Inkless returns them in `metadata.signature_fields`. */
+            signature_fields?: components["schemas"]["SignatureField"][];
             /**
              * @description Language of the signing pages and consent text.
              * @default en
@@ -399,10 +401,8 @@ export interface components {
             expires_at?: string;
             /** @description Inkless returns your app's reference unchanged. */
             external_ref?: string;
-            /** @description Use up to 8 KiB. Inkless leaves v1 metadata alone. For v2 or v4 give each signer at least one signature field in `signature_fields`. Keep fields separate. Measure from the top left after rotation. Each page dimension is 10000 units. */
+            /** @description Your app's own data, up to 8 KiB including `signature_fields`, which Inkless adds from the field above. */
             metadata?: {
-                signature_fields?: components["schemas"]["SignatureField"][];
-            } & {
                 [key: string]: unknown;
             };
         };
@@ -614,7 +614,7 @@ export interface operations {
                  * @description SHA-256 of the body (for multipart, the whole encoded body) as 64 hexadecimal characters (case-insensitive, surrounding whitespace ignored).
                  * @example e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
                  */
-                "X-Expected-SHA256": string;
+                "X-Expected-SHA256"?: string;
             };
             path?: never;
             cookie?: never;
@@ -638,7 +638,7 @@ export interface operations {
                     "application/json": components["schemas"]["Document"];
                 };
             };
-            /** @description `idempotency_key_required`, or `invalid_request` when `X-Expected-SHA256` is missing or not 64 hexadecimal characters, or a multipart body is malformed or has no `pdf` part */
+            /** @description `idempotency_key_required`, or `invalid_request` when `X-Expected-SHA256` is not 64 hexadecimal characters, or a multipart body is malformed or has no `pdf` part */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -1076,10 +1076,7 @@ export interface operations {
     verify: {
         parameters: {
             query?: never;
-            header: {
-                /** @example 7f1c1a4e-0a53-4f0e-9d0e-2f6a3d1b9c11 */
-                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
-            };
+            header?: never;
             path?: never;
             cookie?: never;
         };
@@ -1106,7 +1103,7 @@ export interface operations {
                     "application/json": components["schemas"]["Report"];
                 };
             };
-            /** @description `idempotency_key_required`, or `invalid_request` (body is not multipart/form-data, is malformed, or has no `pdf` part) */
+            /** @description `invalid_request`: the body is not multipart/form-data, is malformed, or has no `pdf` part */
             400: {
                 headers: {
                     [name: string]: unknown;

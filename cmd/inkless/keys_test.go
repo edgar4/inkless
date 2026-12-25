@@ -116,7 +116,6 @@ func TestProductionKeys(t *testing.T) {
 	}
 	cli(t, "keys", "publish", "-list", list,
 		"-chain", write(t, dir, "chain.pem", append(signer.CertPEM(leaf), signer.CertPEM(ca)...)),
-		"-seal-ca", write(t, dir, "seal-ca.pem", signer.CertPEM(ca)),
 		"-tsa-ca", write(t, dir, "tsa-ca.pem", signer.CertPEM(pki.TSARoot.Cert)))
 	trust := filepath.Join(dir, "trust")
 	cli(t, "keys", "trust", "-out", trust)

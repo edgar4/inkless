@@ -44,9 +44,6 @@ func runDev(args []string, stdout, stderr io.Writer) error {
 }
 
 func (d *devMode) prepare(c *config) error {
-	if !c.dev() {
-		return errors.New("inkless dev is for development only: unset INKLESS_SIGNING_KEY and use a local INKLESS_PUBLIC_URL, or run inkless serve")
-	}
 	if err := os.MkdirAll(filepath.Join(devDir, "blobs"), 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", devDir, err)
 	}
@@ -139,14 +136,11 @@ func sampleLink(ctx context.Context, s *service.Service, app string) (string, er
 	if err != nil {
 		return "", err
 	}
-	in := client.CreateSigningRequest{
+	r, err := s.CreateRequest(ctx, app, &client.CreateSigningRequest{
 		DocumentID: doc.ID, InviteByEmail: true, ExternalRef: "sample",
-		Signers: []client.SignerInput{{Ref: "tenant", Name: "Daniel Okafor", Email: "daniel@example.test"}},
-	}
-	if err = in.SetSignatureFields([]client.SignatureField{{Signer: "tenant", Page: 2, X: 5270, Y: 700, Width: 3000, Height: 640}}); err != nil {
-		return "", fmt.Errorf("signature fields: %w", err)
-	}
-	r, err := s.CreateRequest(ctx, app, &in)
+		Signers:         []client.SignerInput{{Ref: "tenant", Name: "Daniel Okafor", Email: "daniel@example.test"}},
+		SignatureFields: []client.SignatureField{{Signer: "tenant", Page: 2, X: 5270, Y: 700, Width: 3000, Height: 640}},
+	})
 	if err != nil {
 		return "", err
 	}

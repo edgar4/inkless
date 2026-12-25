@@ -68,7 +68,6 @@ func (s *Service) insertRequest(ctx context.Context, r *storage.Request, refs ma
 	if err != nil {
 		return err
 	}
-	var legacy []byte
 	var sum string
 	err = s.tx(ctx, func(tx storage.Tx) error {
 		doc, lookupErr := tx.Document(ctx, r.DocumentID)
@@ -85,13 +84,12 @@ func (s *Service) insertRequest(ctx context.Context, r *storage.Request, refs ma
 			return fieldErr
 		}
 		sum = doc.SHA256
-		legacy, lookupErr = tx.DocumentContent(ctx, doc.ID)
-		return lookupErr
+		return nil
 	})
 	if err != nil || len(fields) == 0 {
 		return err
 	}
-	original, err := s.getBlob(ctx, sum, legacy)
+	original, err := s.getBlob(ctx, sum)
 	if err != nil {
 		return err
 	}

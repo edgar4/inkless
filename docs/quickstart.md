@@ -28,24 +28,16 @@ Open the link and press **Get started**. Inkless emails a code to confirm it's y
 
 ## 3. Send your own PDF
 
-Inkless can email each signer a link when it's their turn. Your app makes three calls: upload, create and issue. In another terminal, in the same folder, run this with [curl](https://curl.se) and [jq](https://jqlang.org):
+Inkless can email each signer a link when it's their turn. Your app makes three calls: upload, create and issue. [`examples/curl/send.sh`](https://github.com/edgar4/inkless/blob/main/examples/curl/send.sh) makes them with [curl](https://curl.se) and [jq](https://jqlang.org). In another terminal, in the same folder, run:
 
 ```bash
-URL=$(grep -m1 '^INKLESS_API_URL=' .inkless/dev.env | cut -d= -f2-)
-AUTH="Authorization: Bearer $(grep -m1 '^INKLESS_API_KEY=' .inkless/dev.env | cut -d= -f2-)"
-
-doc=$(curl -sS --fail-with-body "$URL/v1/documents" -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
-  -H "Content-Type: application/pdf" -H "X-Expected-SHA256: $(shasum -a 256 contract.pdf | cut -d' ' -f1)" \
-  --data-binary @contract.pdf | jq -r .id)
-
-req=$(curl -sS --fail-with-body "$URL/v1/signing-requests" -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
-  -H "Content-Type: application/json" \
-  -d '{"document_id": "'"$doc"'", "invite_by_email": true, "signers": [{"ref": "signer-1", "name": "Sam Sample", "email": "sam@example.test"}]}' | jq -r .id)
-
-curl -sS --fail-with-body -X POST "$URL/v1/signing-requests/$req/issue" -H "$AUTH" -H "Idempotency-Key: $(uuidgen)"
+curl -sSfO https://raw.githubusercontent.com/edgar4/inkless/main/examples/curl/send.sh
+req=$(bash send.sh contract.pdf "Sam Sample" sam@example.test)
 ```
 
-The same steps are in [`examples/curl/send.sh`](https://github.com/edgar4/inkless/blob/main/examples/curl/send.sh). In development, Inkless prints the email's link in the terminal. Open it to sign as Sam.
+With Docker, `.inkless` isn't on your computer. Run `export INKLESS_API_KEY=...` first, with the key `inkless dev` printed.
+
+The script prints the request ID. In development, Inkless prints the email's link in the terminal. Open it to sign as Sam.
 
 Check on the request and download the signed files:
 
@@ -72,7 +64,7 @@ In a second terminal in the same folder:
 go run ./examples/client
 ```
 
-To get webhooks too, start Inkless with `inkless dev -webhook-url http://localhost:3000/webhooks`. The webhook secret is in `.inkless/dev.env`. For a receiver you can take to production, see [`examples/receiver`](https://github.com/edgar4/inkless/blob/main/examples/receiver/main.go).
+To get webhooks, start Inkless with `inkless dev -webhook-url http://localhost:3001/webhooks` and run [`examples/receiver`](https://github.com/edgar4/inkless/blob/main/examples/receiver/main.go), a receiver you can take to production. The webhook secret is in `.inkless/dev.env`.
 
 ## What you can leave out
 
@@ -84,7 +76,7 @@ Every request setting has a default. Set one only when you need something differ
 | `order` | the signer's place in the list |
 | `expires_at` | 30 days from now |
 | `assurance` | `email_code`: each signer confirms their email with a code |
-| `consent_version` | `v1` |
+| `consent_version` | the consent text that fits `assurance` and whether you place signatures |
 | `locale` | `en` |
 | `invite_by_email` | `false`: your app sends signers to Inkless |
 

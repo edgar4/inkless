@@ -46,7 +46,7 @@ func TestSeal(t *testing.T) {
 		TSAURL:  srv.URL,
 		At:      now,
 		Fields:  []seal.Field{{Page: 1, X: 1000, Y: 2000, Width: 2400, Height: 700, Drawing: [][][]int{{{30, 50}, {450, 190}}}}},
-		Summary: []string{"Signing summary", "Request req_x (synthetic). Signer One <signer1@example.com> signed. Ação çé (Latin-1) and ✓ (unsupported)."},
+		Summary: []string{"Signing summary", "Request req_x (synthetic). Signer One <signer1@example.com> signed. Ação çé (Latin-1) and ✓ (unsupported).", "/ByteRange[0 ********** ********** **********]"},
 	})
 	if err != nil {
 		t.Fatal(err)

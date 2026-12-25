@@ -194,6 +194,53 @@ test("reports errors with hints and ended requests", async () => {
   await assert.rejects(waiting, /stop/);
 });
 
+test("uploads several PDFs as one document and replays a retry", async () => {
+  const key = `ts-multi-${Date.now()}`;
+  const one = await api.uploadDocument(pdf());
+  const a = await api.uploadDocuments([pdf(), pdf()], key);
+  const b = await api.uploadDocuments([pdf(), pdf()], key);
+  assert.equal(a.id, b.id);
+  assert.equal(a.pages, one.pages * 2);
+});
+
+test("names the consent version when signature_fields are sent", async () => {
+  const doc = await api.uploadDocument(pdf());
+  const field = { signer: "tenant", page: 1, x: 1000, y: 8000, width: 3000, height: 800 };
+  const sent: unknown[] = [];
+  const spy = new Inkless({
+    baseUrl: api.baseUrl,
+    apiKey: api.apiKey,
+    fetch: (url, init) => (sent.push(JSON.parse(init?.body as string).consent_version), fetch(url, init)),
+  });
+  const input = { document_id: doc.id, signers: [signer], signature_fields: [field] };
+  const r = await spy.createSigningRequest(input);
+  assert.deepEqual(r.metadata?.signature_fields, [field]);
+  await spy.createSigningRequest({ ...input, assurance: "app_session" });
+  await spy.createSigningRequest({ ...input, consent_version: "v2" });
+  await spy.createSigningRequest({ document_id: doc.id, signers: [signer] });
+  assert.deepEqual(sent, ["v2", "v4", "v2", undefined]);
+});
+
+test("times out requests after 30 s and still honours the caller's signal", async (t) => {
+  const hang = new Inkless({
+    apiKey: "k",
+    fetch: (_, init) =>
+      new Promise((_, reject) => {
+        const signal = init!.signal!;
+        if (signal.aborted) return reject(signal.reason);
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+  });
+  const ac = new AbortController();
+  const waiting = hang.getSigningRequest("x", { signal: ac.signal });
+  ac.abort(new Error("stop"));
+  await assert.rejects(waiting, /stop/);
+  const timeout = t.mock.method(AbortSignal, "timeout", () => AbortSignal.abort(new Error("too slow")));
+  await assert.rejects(hang.getSigningRequest("x"), /too slow/);
+  await assert.rejects(hang.getSigningRequest("x", { signal: new AbortController().signal }), /too slow/);
+  assert.deepEqual(timeout.mock.calls[0]?.arguments, [30_000]);
+});
+
 test("rejects forged and stale webhooks", () => {
   const body = JSON.stringify({ id: "evt_1" });
   const ts = Math.floor(Date.now() / 1000);

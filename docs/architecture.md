@@ -24,7 +24,7 @@ Inkless stores signing records in SQLite, PostgreSQL or MySQL. It signs the file
 1. **Upload and issue.** `POST /v1/documents` checks and saves the PDF. `POST /v1/signing-requests` creates a draft. Calling `issue` fixes the document, signers and order. Inkless records each change and queues its webhook in one database transaction.
 2. **Open a session.** The app tells Inkless who logged in. Inkless gives that signer a single-use link. If the request uses `invite_by_email`, a background job instead emails each signer a link when their turn comes, and opening it starts a session. A cookie keeps the session in the browser that opened it.
 3. **Review and decide.** By default, the signer enters an email code and opens the full PDF. An app can also [confirm a login and review](integration.md#reuse-a-verified-login-and-review). The signer can decline or agree and sign. Inkless checks the request, deadline, signing order and document digest before saving the decision.
-4. **Prepare the files.** The last signature sets the request to `completed`. A background job seals the PDF and builds the ZIP outside the transaction. Inkless waits for both files before sending `request.completed`.
+4. **Prepare the files.** The last signature sets the request to `completed` and wakes a background job, which seals the PDF and builds the ZIP outside the transaction. Inkless waits for both files before sending `request.completed`.
 5. **Notify the app.** Workers deliver events in order for each request. Up to eight deliveries can run at once. A slow receiver won't delay sealing or expiry. A failed sealing job waits before retrying so later jobs can continue.
 
 ## Packages
@@ -40,8 +40,8 @@ If you’re adding Inkless to an app, start with `client`. To check a package of
 | `blob/disk`, `blob/s3` | Drivers for a local directory and for S3-compatible stores. |
 | `blob/blobtest` | Conformance suite every blob driver must pass. |
 | `storage` | Storage interface, record types and the driver registry. |
-| `storage/sqlstore` | Shared `database/sql` implementation used by the built-in drivers. |
-| `storage/sqlite`, `storage/postgres`, `storage/mysql` | Drivers, each with embedded migrations. |
+| `storage/sqlstore` | Shared `database/sql` implementation used by the built-in drivers, and the schema SQLite and PostgreSQL share. |
+| `storage/sqlite`, `storage/postgres`, `storage/mysql` | Drivers. MySQL embeds its own schema. |
 | `storage/storagetest` | Shared tests every driver must pass. |
 | `internal/service` | Requests, signing steps, events, webhooks, invitation emails, sealing and background jobs. |
 | `internal/httpapi` | API v1 handlers, authentication, idempotency. |
@@ -90,5 +90,5 @@ Production logs leave out personal details, secrets, email codes and document co
 
 ## Further reading
 
-- [Design decisions](decisions.md) explain why Inkless works this way.
+- [Design decisions](https://github.com/edgar4/inkless/tree/main/docs/adr) explain why Inkless works this way.
 - [What you can trust](threat-model.md) explains what verification can establish.

@@ -3,15 +3,18 @@
 package ceremony
 
 import (
+	"bytes"
 	"crypto/hmac"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"fmt"
 	"html/template"
-	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/edgar4/inkless/internal/service"
 )
@@ -60,10 +63,8 @@ func Register(mux *http.ServeMux, s *service.Service, opts Options) {
 	mux.HandleFunc("GET /c", u.show)
 	mux.HandleFunc("GET /c/style.css", u.style)
 	mux.HandleFunc("GET /c/logo", u.logo)
-	mux.HandleFunc("GET /c/signature.js", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		_, _ = w.Write([]byte(signatureJS))
+	mux.HandleFunc("GET /c/signature.js", func(w http.ResponseWriter, r *http.Request) {
+		asset(w, r, "text/javascript; charset=utf-8", []byte(signatureJS))
 	})
 	mux.HandleFunc("GET /c/document.pdf", u.document)
 	mux.HandleFunc("POST /c/code", u.code)
@@ -160,10 +161,20 @@ func (u *ui) branding(r *http.Request) *service.Branding {
 	return &service.Branding{}
 }
 
+// asset serves b with an ETag, so a browser that already has it gets a 304
+// instead of the bytes on each page of the ceremony.
+func asset(w http.ResponseWriter, r *http.Request, contentType string, b []byte) {
+	sum := sha256.Sum256(b)
+	h := w.Header()
+	h.Set("Content-Type", contentType)
+	h.Set("Cache-Control", "no-cache")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("ETag", `"`+hex.EncodeToString(sum[:8])+`"`)
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(b))
+}
+
 func (u *ui) style(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	_, _ = io.WriteString(w, themeCSS(u.branding(r))+baseCSS) //nolint:gosec // G705: every theme value is validated and served as text/css
+	asset(w, r, "text/css; charset=utf-8", []byte(themeCSS(u.branding(r))+baseCSS))
 }
 
 func (u *ui) logo(w http.ResponseWriter, r *http.Request) {
@@ -173,12 +184,8 @@ func (u *ui) logo(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	h := w.Header()
-	h.Set("Content-Type", ct)
-	h.Set("Cache-Control", "no-cache")
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
-	_, _ = w.Write(b) //nolint:gosec // G705: an operator-set image served with nosniff and a sandbox CSP
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	asset(w, r, ct, b)
 }
 
 func themeCSS(b *service.Branding) string {

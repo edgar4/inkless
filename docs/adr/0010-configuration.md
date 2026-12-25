@@ -2,13 +2,13 @@
 
 Decision 0010 · Accepted 2026-11-28
 
-Running `inkless serve` with no settings should start a working local server. A public server should refuse to start with test keys. [Environment variables](../operations.md#configuration) handle both cases. Limits and timeouts are built in.
+A local server should start with no settings, and a public server should refuse to start with test keys. [Environment variables](../operations.md#configuration) handle both cases. Limits and timeouts are built in.
 
 ## What stays local
 
-Without a signing key, Inkless starts in development mode for `localhost`, `127.0.0.1`, `::1`, `*.localhost` and `*.test`. It creates test keys, runs a test timestamp service and logs email codes by default.
+`inkless dev` starts in development mode for `localhost`, `127.0.0.1`, `::1`, `*.localhost` and `*.test`, and refuses a signing key. It creates test keys, runs a test timestamp service and logs email codes by default.
 
-For a public host, supply an HTTPS address, signing key, SMTP relay and HTTPS timestamp provider. The server checks these at startup.
+`inkless serve` needs an HTTPS address, signing key, SMTP relay and HTTPS timestamp provider, and checks them at startup. Until v0.5.0, `serve` without a signing key ran in development mode on a local host, and `INKLESS_DEV=true` let it listen outside loopback. One command for each mode replaced both.
 
 ## What lives in the database
 

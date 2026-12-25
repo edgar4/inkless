@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 
@@ -32,7 +31,8 @@ func runBlobs(sub string, args []string, stdout, stderr io.Writer) (err error) {
 		return err
 	}
 	defer func() { err = closeStore(st, err) }()
-	bs, err := blob.Open(ctx, os.Getenv("INKLESS_BLOB_URL"))
+	_, blobs := storeURLs()
+	bs, err := blob.Open(ctx, blobs)
 	if err != nil {
 		return fmt.Errorf("open blob store: %w", err)
 	}

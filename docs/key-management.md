@@ -16,22 +16,13 @@ The offline root signs a list of service keys. Each entry says when the key beca
 
 ## Key providers
 
-Use the same URL for `INKLESS_SIGNING_KEY` and the `-key` option of `keys add` and `keys csr`. Each example sets `KEY` to that URL. Choose one provider.
+Use the same URL for `INKLESS_SIGNING_KEY` and the `-key` option of `keys add` and `keys csr`. Choose one provider.
 
 ### OpenBao or HashiCorp Vault Transit
 
 Use `transit://HOST[:PORT]/MOUNT/KEY` to keep the key on your own signing server. Enable its audit log to track use. For Vault, replace `bao` with `vault`.
 
-```bash
-bao secrets enable transit
-bao write -f transit/keys/seal type=ecdsa-p256
-bao policy write inkless - <<'EOF'
-path "transit/keys/seal" { capabilities = ["read"] }
-path "transit/sign/seal" { capabilities = ["update"] }
-EOF
-bao token create -policy=inkless -period=24h -orphan
-KEY=transit://bao.internal:8200/transit/seal
-```
+Follow the [OpenBao or Vault setup commands](production.md#openbao-or-vault).
 
 Choose how Inkless gets its token.
 
@@ -44,11 +35,7 @@ For a private CA, add `ca_file=/etc/inkless/bao-ca.pem` to the query. Only loopb
 
 Use `awskms:KEY` with a key ID, `alias/NAME` or key ARN. The [AWS SDK](operations.md#configuration) supplies credentials.
 
-```bash
-KEY_ID=$(aws kms create-key --key-spec ECC_NIST_P256 --key-usage SIGN_VERIFY --description inkless --query KeyMetadata.KeyId --output text)
-aws kms create-alias --alias-name alias/inkless --target-key-id "$KEY_ID"
-KEY=awskms:alias/inkless
-```
+Follow the [AWS KMS setup commands and IAM policy](production.md#aws-kms).
 
 `serve` and `keys csr` need `kms:Sign` and `kms:GetPublicKey` on the key, `keys add` only `kms:GetPublicKey`.
 
@@ -56,10 +43,7 @@ KEY=awskms:alias/inkless
 
 Use `file:PATH` with a PKCS#8 PEM file. This needs no extra service. Anyone who can read the file, backups or secrets store can copy it, and there is no audit log.
 
-```bash
-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out seal.key
-KEY=file:/run/secrets/seal.key
-```
+Follow the [key file command](production.md#key-file).
 
 Mount it as a secret readable only by the service (UID 65532 in the image), never in the image, the database or the blob store, and back it up offline like the root key.
 
@@ -137,4 +121,4 @@ If the root key is compromised, create a new root and key list, and distribute t
 
 On first start, the local server saves a test root, P-256 service key, seal certificate and issuer, and timestamp service keys in the database. Export their public files with `inkless keys trust`.
 
-Inkless refuses test keys for a non-local public URL. Development mode also refuses a database with published production keys.
+Only `inkless dev` uses test keys, and it refuses a non-local public URL and a database with published production keys.

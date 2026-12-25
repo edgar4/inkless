@@ -40,10 +40,10 @@ type Client struct {
 	HTTP *http.Client
 }
 
-// New returns a Client for the service at baseURL (without a trailing slash)
-// that authenticates with apiKey and uses an HTTP client with DefaultTimeout.
+// New returns a Client for the service at baseURL that authenticates with
+// apiKey and uses an HTTP client with DefaultTimeout.
 func New(baseURL, apiKey string) *Client {
-	return &Client{BaseURL: baseURL, APIKey: apiKey, HTTP: &http.Client{Timeout: DefaultTimeout}}
+	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), APIKey: apiKey, HTTP: &http.Client{Timeout: DefaultTimeout}}
 }
 
 // IdempotencyKey returns a random key. Pass the same key when retrying a
@@ -181,6 +181,14 @@ func (c *Client) upload(ctx context.Context, contentType string, body []byte, id
 // CreateSigningRequest creates a signing request in the draft state for an
 // uploaded document. Call Issue to send it to the signers.
 func (c *Client) CreateSigningRequest(ctx context.Context, in CreateSigningRequest, idemKey string) (*SigningRequest, error) { //nolint:gocritic // hugeParam: value parameter is public API used by other packages
+	if len(in.SignatureFields) > 0 && in.ConsentVersion == "" {
+		// A server older than the signature_fields field would ignore it;
+		// naming the consent version makes that server refuse the request.
+		in.ConsentVersion = FieldConsent
+		if in.Assurance == AssuranceAppSession {
+			in.ConsentVersion = "v4"
+		}
+	}
 	return post[SigningRequest](ctx, c, "/v1/signing-requests", idemKey, in)
 }
 

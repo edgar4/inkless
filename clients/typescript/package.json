@@ -10,7 +10,7 @@
   "types": "dist/src/index.d.ts",
   "exports": { ".": { "types": "./dist/src/index.d.ts", "default": "./dist/src/index.js" } },
   "files": ["dist/src"],
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=20.3" },
   "scripts": {
     "generate": "openapi-typescript ../../api/openapi.yaml -o src/schema.ts --default-non-nullable=false",
     "build": "tsc",

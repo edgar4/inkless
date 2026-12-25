@@ -7,6 +7,7 @@ package sqlstore
 import (
 	"context"
 	"database/sql"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,10 +20,14 @@ import (
 	"github.com/edgar4/inkless/storage"
 )
 
+//go:embed migrations/*.sql
+var migrations embed.FS
+
 // Dialect describes a database.
 type Dialect struct {
 	// Migrations holds *.sql files applied in name order, each once.
-	// Statements are separated by ";" at the end of a line.
+	// Statements are separated by ";" at the end of a line. Nil selects the
+	// built-in schema, which SQLite and PostgreSQL share.
 	Migrations fs.FS
 	// Numbered selects numbered placeholders ($1, $2, ...) instead of "?".
 	Numbered bool
@@ -53,6 +58,9 @@ type Store struct {
 
 // New migrates db and returns a store on it.
 func New(ctx context.Context, db *sql.DB, d Dialect) (*Store, error) {
+	if d.Migrations == nil {
+		d.Migrations, _ = fs.Sub(migrations, "migrations")
+	}
 	s := &Store{db: db, d: d}
 	if err := s.migrate(ctx); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
@@ -403,9 +411,9 @@ func (t *txn) ExpireWebhookSecrets(ctx context.Context, appID string, at time.Ti
 }
 
 //nolint:gocritic // hugeParam: signature fixed by storage.Tx
-func (t *txn) InsertDocument(ctx context.Context, d storage.Document, content []byte) error {
-	_, err := t.exec(ctx, `INSERT INTO documents (id, application_id, sha256, size, pages, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		d.ID, d.ApplicationID, d.SHA256, d.Size, d.Pages, content, us(d.CreatedAt))
+func (t *txn) InsertDocument(ctx context.Context, d storage.Document) error {
+	_, err := t.exec(ctx, `INSERT INTO documents (id, application_id, sha256, size, pages, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		d.ID, d.ApplicationID, d.SHA256, d.Size, d.Pages, us(d.CreatedAt))
 	return err
 }
 
@@ -421,12 +429,6 @@ func (t *txn) Document(ctx context.Context, id string) (*storage.Document, error
 	return &d, nil
 }
 
-func (t *txn) DocumentContent(ctx context.Context, id string) ([]byte, error) {
-	var b []byte
-	err := t.row(ctx, `SELECT content FROM documents WHERE id = ?`, id).Scan(&b)
-	return b, found(err)
-}
-
 func (t *txn) InsertRequest(ctx context.Context, r *storage.Request) error {
 	r.Version = 1
 	if _, err := t.exec(ctx, `INSERT INTO signing_requests (id, application_id, document_id, state, routing, assurance, consent_version, locale, invite,
@@ -437,7 +439,8 @@ func (t *txn) InsertRequest(ctx context.Context, r *storage.Request) error {
 		nus(r.IssuedAt), nus(r.EndedAt), r.Version); err != nil {
 		return err
 	}
-	for _, sg := range r.Signers {
+	for i := range r.Signers {
+		sg := &r.Signers[i]
 		if _, err := t.exec(ctx, `INSERT INTO signers (request_id, ref, name, email, ord, state, signed_at, declined_at, decline_reason)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, r.ID, sg.Ref, sg.Name, sg.Email, sg.Order, sg.State, nus(sg.SignedAt), nus(sg.DeclinedAt), sg.DeclineReason); err != nil {
 			return err
@@ -450,30 +453,35 @@ func (t *txn) Request(ctx context.Context, id string) (*storage.Request, error) 
 	var r storage.Request
 	seen := false
 	_, err := queryAll(ctx, t, func(rows *sql.Rows) (struct{}, error) {
-		var expires, created, updated, invite int64
-		var issued, ended, signed, declined, order, invited, inviteDue sql.NullInt64
+		var expires, created, updated, invite, sealed int64
+		var issued, ended, signed, declined, order, invited, inviteDue, opens, sends, fails, counted sql.NullInt64
 		var ref, name, email, state, reason sql.NullString
 		if scanErr := rows.Scan(
 			&r.ID, &r.ApplicationID, &r.DocumentID, &r.State, &r.Routing, &r.Assurance, &r.ConsentVersion, &r.Locale, &invite, &expires, &r.ExternalRef,
-			&r.Metadata, &r.Sequence, &r.LastHash, &r.RevokeReason, &created, &updated, &issued, &ended, &r.Version,
-			&ref, &name, &email, &order, &state, &signed, &declined, &reason, &invited, &inviteDue); scanErr != nil {
+			&r.Metadata, &r.Sequence, &r.LastHash, &r.RevokeReason, &created, &updated, &issued, &ended, &r.Version, &sealed,
+			&r.DocumentSHA256, &r.DocumentSize, &r.DocumentPages,
+			&ref, &name, &email, &order, &state, &signed, &declined, &reason, &invited, &inviteDue, &opens, &sends, &fails, &counted); scanErr != nil {
 			return struct{}{}, fmt.Errorf("scan: %w", scanErr)
 		}
 		seen = true
-		r.Invite = invite != 0
+		r.Invite, r.Sealed = invite != 0, sealed != 0
 		r.ExpiresAt, r.CreatedAt, r.UpdatedAt, r.IssuedAt, r.EndedAt = ut(expires), ut(created), ut(updated), nut(issued), nut(ended)
 		if ref.Valid {
 			r.Signers = append(r.Signers, storage.Signer{
 				Ref: ref.String, Name: name.String, Email: email.String, Order: int(order.Int64),
 				State: state.String, SignedAt: nut(signed), DeclinedAt: nut(declined), DeclineReason: reason.String,
 				InvitedAt: nut(invited), InviteDueAt: nut(inviteDue),
+				Opens: int(opens.Int64), Sends: int(sends.Int64), Fails: int(fails.Int64), CountedAt: nut(counted),
 			})
 		}
 		return struct{}{}, nil
 	}, `SELECT r.id, r.application_id, r.document_id, r.state, r.routing, r.assurance, r.consent_version, r.locale, r.invite, r.expires_at, r.external_ref,
-		r.metadata, r.sequence, r.last_hash, r.revoke_reason, r.created_at, r.updated_at, r.issued_at, r.ended_at, r.version,
-		s.ref, s.name, s.email, s.ord, s.state, s.signed_at, s.declined_at, s.decline_reason, s.invited_at, s.invite_due_at
-		FROM signing_requests r LEFT JOIN signers s ON s.request_id = r.id WHERE r.id = ? ORDER BY s.ord, s.ref`, id)
+		r.metadata, r.sequence, r.last_hash, r.revoke_reason, r.created_at, r.updated_at, r.issued_at, r.ended_at, r.version, r.sealed,
+		d.sha256, d.size, d.pages,
+		s.ref, s.name, s.email, s.ord, s.state, s.signed_at, s.declined_at, s.decline_reason, s.invited_at, s.invite_due_at,
+		s.opens, s.sends, s.fails, s.counted_at
+		FROM signing_requests r JOIN documents d ON d.id = r.document_id LEFT JOIN signers s ON s.request_id = r.id
+		WHERE r.id = ? ORDER BY s.ord, s.ref`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -491,9 +499,11 @@ func (t *txn) UpdateRequest(ctx context.Context, r *storage.Request) error {
 		return err
 	}
 	r.Version++
-	for _, sg := range r.Signers {
-		if _, err := t.exec(ctx, `UPDATE signers SET state = ?, signed_at = ?, declined_at = ?, decline_reason = ? WHERE request_id = ? AND ref = ?`,
-			sg.State, nus(sg.SignedAt), nus(sg.DeclinedAt), sg.DeclineReason, r.ID, sg.Ref); err != nil {
+	for i := range r.Signers {
+		sg := &r.Signers[i]
+		if _, err := t.exec(ctx, `UPDATE signers SET state = ?, signed_at = ?, declined_at = ?, decline_reason = ?, opens = ?, sends = ?, fails = ?,
+			counted_at = ? WHERE request_id = ? AND ref = ?`,
+			sg.State, nus(sg.SignedAt), nus(sg.DeclinedAt), sg.DeclineReason, sg.Opens, sg.Sends, sg.Fails, nus(sg.CountedAt), r.ID, sg.Ref); err != nil {
 			return err
 		}
 	}
@@ -735,10 +745,9 @@ func (t *txn) PruneIdempotency(ctx context.Context, before time.Time) error {
 	return err
 }
 
-//nolint:gocritic // hugeParam: signature fixed by storage.Tx
 func (t *txn) InsertArtifacts(ctx context.Context, a storage.Artifacts) error {
-	if _, err := t.insertIgnore(ctx, `INSERT INTO artifacts (request_id, final_pdf, evidence, final_pdf_sha256, evidence_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		a.RequestID, a.FinalPDF, a.Evidence, nullIfEmpty(a.FinalPDFSHA256), nullIfEmpty(a.EvidenceSHA256), us(a.CreatedAt)); err != nil {
+	if _, err := t.insertIgnore(ctx, `INSERT INTO artifacts (request_id, final_pdf_sha256, evidence_sha256, created_at) VALUES (?, ?, ?, ?)`,
+		a.RequestID, a.FinalPDFSHA256, a.EvidenceSHA256, us(a.CreatedAt)); err != nil {
 		return err
 	}
 	_, err := t.exec(ctx, `UPDATE signing_requests SET sealed = 1 WHERE id = ?`, a.RequestID)
@@ -759,26 +768,13 @@ func (t *txn) BlobReferenced(ctx context.Context, sha256Hex string) (bool, error
 func (t *txn) Artifacts(ctx context.Context, requestID string) (*storage.Artifacts, error) {
 	a := storage.Artifacts{RequestID: requestID}
 	var created int64
-	err := t.row(ctx, `SELECT final_pdf, evidence, COALESCE(final_pdf_sha256, ''), COALESCE(evidence_sha256, ''), created_at FROM artifacts WHERE request_id = ?`, requestID).
-		Scan(&a.FinalPDF, &a.Evidence, &a.FinalPDFSHA256, &a.EvidenceSHA256, &created)
+	err := t.row(ctx, `SELECT final_pdf_sha256, evidence_sha256, created_at FROM artifacts WHERE request_id = ?`, requestID).
+		Scan(&a.FinalPDFSHA256, &a.EvidenceSHA256, &created)
 	if err != nil {
 		return nil, found(err)
 	}
 	a.CreatedAt = ut(created)
 	return &a, nil
-}
-
-func nullIfEmpty(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
-}
-
-func (t *txn) HasArtifacts(ctx context.Context, requestID string) (bool, error) {
-	var n int
-	err := t.row(ctx, `SELECT COUNT(*) FROM artifacts WHERE request_id = ?`, requestID).Scan(&n)
-	return n > 0, found(err)
 }
 
 func (t *txn) Setting(ctx context.Context, name string) ([]byte, error) {

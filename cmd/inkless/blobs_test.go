@@ -44,7 +44,7 @@ func TestBlobsGC(t *testing.T) {
 	}
 	used, orphan, fresh := put("used", 48*time.Hour), put("orphan", 48*time.Hour), put("fresh", time.Minute)
 	if err = st.Tx(ctx, func(x storage.Tx) error {
-		return x.InsertDocument(ctx, storage.Document{ID: "doc_gc", ApplicationID: app.ApplicationID, SHA256: used, Size: 4, Pages: 1, CreatedAt: time.Now()}, nil)
+		return x.InsertDocument(ctx, storage.Document{ID: "doc_gc", ApplicationID: app.ApplicationID, SHA256: used, Size: 4, Pages: 1, CreatedAt: time.Now()})
 	}); err != nil {
 		t.Fatal(err)
 	}
