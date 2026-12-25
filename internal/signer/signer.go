@@ -134,17 +134,17 @@ func Publish(ctx context.Context, st storage.Store, p *Published) error {
 		}
 	}
 	return tx(ctx, st, func(x storage.Tx) error {
-		roots := p.SealRoots
-		if _, err := x.Setting(ctx, setSealRoots); roots == nil && errors.Is(err, storage.ErrNotFound) {
-			roots = selfSigned(p.SealChain)
-		}
-		for name, b := range map[string][]byte{setKeyList: p.KeyList, setSealChain: p.SealChain, setSealRoots: roots, setTSARoots: p.TSARoots} {
+		for name, b := range map[string][]byte{setKeyList: p.KeyList, setSealChain: p.SealChain, setSealRoots: p.SealRoots, setTSARoots: p.TSARoots} {
 			if b == nil {
 				continue
 			}
 			if err := x.PutSetting(ctx, name, b); err != nil {
 				return err
 			}
+		}
+		if root := selfSigned(p.SealChain); root != nil && p.SealRoots == nil {
+			_, err := x.InsertSetting(ctx, setSealRoots, root)
+			return err
 		}
 		return nil
 	})

@@ -176,6 +176,33 @@ func verifyFinal(t *testing.T, final []byte, pki *devpki.Set) {
 	}
 }
 
+func TestTimestampPasswordStaysOutOfErrors(t *testing.T) {
+	pki, err := devpki.New(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var user, password string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, password, _ = r.BasicAuth()
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	try := func() error {
+		_, sealErr := seal.Seal(context.Background(), fixture.SyntheticPDF("Synthetic"), seal.Options{
+			Signer: pki.Seal.Key, Chain: []*x509.Certificate{pki.Seal.Cert}, At: time.Now(),
+			TSAURL: strings.Replace(srv.URL, "://", "://tsa-user:tsa-secret@", 1),
+		})
+		return sealErr
+	}
+	if err = try(); err == nil || user != "tsa-user" || password != "tsa-secret" {
+		t.Fatalf("the authority got %q %q, err = %v", user, password, err)
+	}
+	srv.Close()
+	if err = try(); err == nil || strings.Contains(err.Error(), "tsa-secret") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 // TestSealRepeated seals with fresh keys many times so that signature and
 // timestamp sizes vary, including DER ending in zero bytes.
 func TestSealRepeated(t *testing.T) {

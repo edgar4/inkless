@@ -80,6 +80,9 @@ func TestDev(t *testing.T) {
 	if code := run([]string{"blobs", "gc", "-dry-run"}, &out, &out); code != 0 || !fileExists("inkless.db") {
 		t.Fatalf("blobs gc must use the default database, not the dev one: exit %d", code)
 	}
+	if db, _ := storeURLs(); db != "" {
+		t.Fatalf("with inkless.db here, commands must open it as serve does, not the dev database: %s", db)
+	}
 	t.Setenv("INKLESS_DATABASE_URL", c.db)
 	if err = os.WriteFile(env, []byte("INKLESS_API_KEY=stale\n"), 0o600); err != nil {
 		t.Fatal(err)

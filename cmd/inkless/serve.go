@@ -263,10 +263,12 @@ func runHealthcheck() error {
 }
 
 // storeURLs returns the database and document store URLs from the
-// environment, or the ones inkless dev created in this directory.
+// environment, or the ones inkless dev created in this directory. With an
+// inkless.db here too, it leaves the default in place, which is what serve
+// opens.
 func storeURLs() (db, blobs string) {
 	db, blobs = os.Getenv("INKLESS_DATABASE_URL"), os.Getenv("INKLESS_BLOB_URL")
-	if dev := filepath.Join(devDir, "dev.db"); db == "" && fileExists(dev) {
+	if dev := filepath.Join(devDir, "dev.db"); db == "" && fileExists(dev) && !fileExists("inkless.db") {
 		db = "sqlite:" + dev
 		if blobs == "" {
 			blobs = "file:" + filepath.Join(devDir, "blobs")

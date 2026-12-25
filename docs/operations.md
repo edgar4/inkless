@@ -36,7 +36,7 @@ AWS KMS and S3 use the AWS SDK's usual credentials and region settings. You can 
 
 ### Which commands need database access?
 
-- `inkless apps` manages app registrations, keys and webhook secrets. Use `create`, `list`, `update`, `rotate-key` or `rotate-secret`. When `INKLESS_DATABASE_URL` is unset and `.inkless/dev.db` exists, it uses the `inkless dev` database, and a command without an app ID uses the dev app.
+- `inkless apps` manages app registrations, keys and webhook secrets. Use `create`, `list`, `update`, `rotate-key` or `rotate-secret`. When `INKLESS_DATABASE_URL` is unset and `.inkless/dev.db` exists with no `inkless.db` beside it, it uses the `inkless dev` database, and a command without an app ID uses the dev app.
 - `inkless keys publish` and `inkless keys trust` use the same database. Like the app commands, they need no access to the document store.
 - `inkless doctor` uses the same database and `INKLESS_BLOB_URL`, or the documents `inkless dev` keeps in `.inkless/blobs`.
 - `inkless blobs gc` deletes files, so it never guesses: it uses `INKLESS_DATABASE_URL` and `INKLESS_BLOB_URL` or their defaults, like `serve`. To clean up after `inkless dev`, set both.

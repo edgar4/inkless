@@ -159,6 +159,8 @@ To catch updates your app missed, poll `GET /v1/signing-requests?updated_since=.
 
 Start the next poll a little earlier, for example five minutes before that time. A database change can finish late with an earlier timestamp. Use `id` and `sequence` to skip repeats.
 
+A completed request's files follow a moment later, and `artifacts_ready` turns `true` without a new `sequence` or `updated_at`. Keep asking for the files of a completed request until you have them, as [`examples/receiver`](https://github.com/edgar4/inkless/blob/main/examples/receiver/main.go) does.
+
 ## Go client
 
 This short example skips error handling. Check each error before using the result. See the [complete Go example](https://github.com/edgar4/inkless/blob/main/examples/client/main.go), and [`examples/receiver`](https://github.com/edgar4/inkless/blob/main/examples/receiver/main.go) for a webhook receiver.

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
 	"sync"
 	"time"
 
@@ -69,6 +70,22 @@ func Check(ctx context.Context, original []byte, fields ...Field) (err error) {
 	return err
 }
 
+// timestamper moves a user and password out of the TSA URL, because pdfsign
+// quotes the URL in its errors and those reach the logs.
+func timestamper(raw string) sign.TSA {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return sign.TSA{URL: raw}
+	}
+	name := u.User.Username()
+	password, _ := u.User.Password()
+	if name == "" || password == "" {
+		return sign.TSA{URL: raw}
+	}
+	u.User = nil
+	return sign.TSA{URL: u.String(), Username: name, Password: password}
+}
+
 // byteRangePlaceholder is the text pdfsign later replaces with the real byte
 // range, wherever it first occurs in the output.
 const byteRangePlaceholder = "/ByteRange[0 ********** ********** **********]"
@@ -99,7 +116,7 @@ func apply(ctx context.Context, original []byte, o *Options) ([]byte, error) {
 		DigestAlgorithm:   crypto.SHA256,
 		Certificate:       o.Chain[0],
 		CertificateChains: [][]*x509.Certificate{o.Chain},
-		TSA:               sign.TSA{URL: o.TSAURL},
+		TSA:               timestamper(o.TSAURL),
 		SubFilter:         sign.SubFilterETSICAdESDetached,
 		Context:           ctx,
 	}
