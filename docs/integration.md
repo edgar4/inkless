@@ -228,7 +228,7 @@ To keep the files on your computer, use [offline verification](verification.md) 
 
 Check your current version before upgrading. The notes below cover changes in behavior. All existing endpoints, fields and event names stayed in place.
 
-### Next release
+### v0.6.0
 
 Upgrade to v0.5.0 and start it once before installing this release. Its database updates start from the v0.5.0 layout, and an older database refuses to start. With several servers on one database, stop the old ones before starting this release: the two versions count a signer's attempts separately.
 

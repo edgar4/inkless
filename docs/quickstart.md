@@ -12,7 +12,7 @@ inkless dev
 Or run the Docker image:
 
 ```bash
-docker run --rm -p 127.0.0.1:8080:8080 -v inkless:/data ghcr.io/edgar4/inkless:v0.5.0 dev
+docker run --rm -p 127.0.0.1:8080:8080 -v inkless:/data ghcr.io/edgar4/inkless:v0.6.0 dev
 ```
 
 `inkless dev` starts a server at `http://localhost:8080` and creates an app for you. It prints:
