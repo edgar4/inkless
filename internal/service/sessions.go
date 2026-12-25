@@ -589,9 +589,9 @@ type Submission struct {
 // if none of them changed since they were read. A retry with the same
 // session returns the first outcome.
 func (s *Service) Submit(ctx context.Context, secret string, sub *Submission) error {
-	completed := false
+	var completed string
 	err := s.tx(ctx, func(x storage.Tx) error {
-		completed = false
+		completed = ""
 		ss, err := s.session(ctx, x, secret)
 		if err != nil {
 			return err
@@ -683,7 +683,7 @@ func (s *Service) Submit(ctx context.Context, secret string, sub *Submission) er
 			}
 			if t.allSigned() {
 				t.r.State, t.r.EndedAt = client.StateCompleted, &t.now
-				completed = true
+				completed = t.r.ID
 				if err := t.event(client.EventRequestCompleted, "", nil); err != nil {
 					return err
 				}
@@ -709,9 +709,9 @@ func (s *Service) Submit(ctx context.Context, secret string, sub *Submission) er
 	if err != nil {
 		return err
 	}
-	if completed {
+	if completed != "" {
 		select {
-		case s.wake <- struct{}{}:
+		case s.wake <- completed:
 		default:
 		}
 	}

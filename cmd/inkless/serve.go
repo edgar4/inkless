@@ -227,8 +227,14 @@ func build(ctx context.Context, c *config, st storage.Store, log *slog.Logger) (
 	}), opts, nil
 }
 
-func openStore(ctx context.Context) (storage.Store, error) {
-	db, _ := storeURLs()
+// openStore opens the database at INKLESS_DATABASE_URL. With devToo it may
+// be the one inkless dev created instead; commands that publish keys or
+// delete files never guess.
+func openStore(ctx context.Context, devToo bool) (storage.Store, error) {
+	db := os.Getenv("INKLESS_DATABASE_URL")
+	if devToo {
+		db, _ = storeURLs()
+	}
 	st, err := storage.Open(ctx, db)
 	if err != nil {
 		return nil, fmt.Errorf("open store: %w", err)

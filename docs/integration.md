@@ -236,7 +236,7 @@ Upgrade to v0.5.0 and start it once before installing this release. Its database
 
 - `inkless serve` always needs the production settings. For development, run `inkless dev`, also in Docker (`docker run ... dev`). `INKLESS_DEV` is gone: `inkless dev` listens where `INKLESS_ADDR` says.
 - The first `keys publish -chain` also sets the seal roots when the chain ends in its root certificate. Pass `-seal-ca` only for other roots.
-- `keys publish` and `keys trust` find the `inkless dev` database when you run them next to it, as `apps` and `doctor` do.
+- `keys trust` finds the `inkless dev` database when you run it next to it, as `apps` and `doctor` do.
 - An AWS KMS key that isn't `ECC_NIST_P256` is refused when Inkless opens it. Evidence already required P-256.
 - Each signer's counts of opened links, emailed codes and wrong codes start again from zero at the upgrade, which also ends a lockout early.
 - Inkless no longer reads PDFs that a v0.1.0 release candidate saved inside the database. They stay in the database. Files uploaded with v0.1.0 or later are in the document store and are unaffected.

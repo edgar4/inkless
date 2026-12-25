@@ -195,8 +195,11 @@ func TestTimestampPasswordStaysOutOfErrors(t *testing.T) {
 		})
 		return sealErr
 	}
-	if err = try(); err == nil || user != "tsa-user" || password != "tsa-secret" || len(err.Error()) > 400 {
+	if err = try(); err == nil || user != "tsa-user" || password != "tsa-secret" {
 		t.Fatalf("the authority got %q %q, err = %.500v", user, password, err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "503") || strings.Contains(msg, "unavailable") {
+		t.Fatalf("want the status without the response body: %.500s", msg)
 	}
 	srv.Close()
 	for _, login = range []string{login, ":tsa-secret"} {

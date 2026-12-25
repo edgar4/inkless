@@ -19,9 +19,22 @@ import (
 
 // Run executes the background jobs every interval until ctx ends. Expiry,
 // sealing and webhook delivery run independently, so a slow job does not
-// delay the others. Sealing also starts as soon as a request completes.
+// delay the others. A request that just completed is sealed at once, apart
+// from the job that retries failed seals.
 func (s *Service) Run(ctx context.Context, every time.Duration) {
 	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case id := <-s.wake:
+				if err := s.Finalize(ctx, id); err != nil && ctx.Err() == nil {
+					s.log.Error("finalize failed; the worker will retry", "request_id", id, "err", err)
+				}
+			}
+		}
+	})
 	for _, job := range s.jobs() {
 		wg.Go(func() {
 			t := time.NewTicker(every)
@@ -32,7 +45,6 @@ func (s *Service) Run(ctx context.Context, every time.Duration) {
 				case <-ctx.Done():
 					return
 				case <-t.C:
-				case <-job.wake:
 				}
 			}
 		})
@@ -43,18 +55,16 @@ func (s *Service) Run(ctx context.Context, every time.Duration) {
 type job struct {
 	name string
 	run  func(context.Context) error
-	// wake, if set, runs the job before its next tick.
-	wake <-chan struct{}
 }
 
 func (s *Service) jobs() []job {
 	return []job{
 		{"expire", func(ctx context.Context) error {
 			return errors.Join(s.ExpireDue(ctx), s.pruneIdempotency(ctx))
-		}, nil},
-		{"finalize", s.finalizePending, s.wake},
-		{"webhooks", s.DeliverWebhooks, nil},
-		{"invites", s.SendInvites, nil},
+		}},
+		{"finalize", s.finalizePending},
+		{"webhooks", s.DeliverWebhooks},
+		{"invites", s.SendInvites},
 	}
 }
 

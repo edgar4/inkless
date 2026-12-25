@@ -27,11 +27,9 @@ func runBlobs(sub string, args []string, stdout, stderr io.Writer) (err error) {
 		return usageError("-older-than must be at least 1h")
 	}
 	ctx := context.Background()
-	// Deleting must not guess which database refers to the files, so unlike
-	// the other commands this one never looks for what inkless dev created.
-	st, err := storage.Open(ctx, os.Getenv("INKLESS_DATABASE_URL"))
+	st, err := openStore(ctx, false)
 	if err != nil {
-		return fmt.Errorf("open store: %w", err)
+		return err
 	}
 	defer func() { err = closeStore(st, err) }()
 	bs, err := blob.Open(ctx, os.Getenv("INKLESS_BLOB_URL"))

@@ -54,11 +54,11 @@ commands and the Go client read when the environment doesn't set them; an
 apps command without APP_ID uses its INKLESS_APP_ID.
 
 Configuration is read from the environment; see docs/operations.md. serve
-needs the production settings; without them, run dev. apps, keys
-publish|trust and doctor use INKLESS_DATABASE_URL (and doctor
-INKLESS_BLOB_URL), or what dev created in .inkless/ when unset and no
-inkless.db is here (otherwise sqlite:inkless.db). blobs gc uses only the two
-variables or their defaults.
+needs the production settings; without them, run dev. apps, keys trust and
+doctor use INKLESS_DATABASE_URL (and doctor INKLESS_BLOB_URL), or what dev
+created in .inkless/ when unset and no inkless.db is here (otherwise
+sqlite:inkless.db). keys publish and blobs gc use only the variables or
+their defaults.
 api calls a running server at INKLESS_API_URL (default http://127.0.0.1:8080)
 with INKLESS_API_KEY and prints JSON.
 

@@ -123,7 +123,7 @@ func TestProductionKeys(t *testing.T) {
 		t.Fatalf("trust root %q, want %q", b, tp)
 	}
 
-	st, err := openStore(ctx)
+	st, err := openStore(ctx, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestProductionKeys(t *testing.T) {
 
 func mustStore(t *testing.T) storage.Store {
 	t.Helper()
-	st, err := openStore(context.Background())
+	st, err := openStore(context.Background(), false)
 	if err != nil {
 		t.Fatal(err)
 	}

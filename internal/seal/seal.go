@@ -118,11 +118,14 @@ func apply(ctx context.Context, original []byte, o *Options) ([]byte, error) {
 	var out bytes.Buffer
 	//nolint:staticcheck // The builder API that replaces it has no pre-sign hook for the summary page and the larger signature slot (ADR 0001).
 	if err = sign.SignWithData(bytes.NewReader(original), &out, rdr, int64(len(original)), data); err != nil {
-		// pdfsign quotes the TSA URL, which may hold a password, and up to
-		// 64 KiB of a failed timestamp response.
+		// pdfsign quotes the TSA URL, which may hold a password, and the body
+		// of a failed timestamp response. Keep the status, drop both.
 		msg := err.Error()
 		if o.TSAURL != "" {
 			msg = strings.ReplaceAll(msg, o.TSAURL, "the timestamp authority")
+		}
+		if head, _, found := strings.Cut(msg, "): "); found && strings.Contains(head, "non success response (") {
+			msg = head + ")"
 		}
 		return nil, fmt.Errorf("seal: sign pdf: %s", msg[:min(len(msg), 300)])
 	}

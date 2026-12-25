@@ -90,8 +90,8 @@ type Service struct {
 	tsa        *tsa.Client
 	log        *slog.Logger
 	finalizing sync.Map
-	// wake starts the finalize job without waiting for its next tick.
-	wake     chan struct{}
+	// wake holds requests that just completed, to seal ahead of the backlog.
+	wake     chan string
 	webhooks *http.Client
 	backoff  backoff
 	// Now is the clock.
@@ -110,7 +110,7 @@ func New(db storage.Store, cfg Config) *Service { //nolint:gocritic // hugeParam
 		cfg.Logger = slog.Default()
 	}
 	return &Service{
-		db: db, cfg: cfg, tsa: &tsa.Client{URL: cfg.TSAURL, HTTP: cfg.HTTP}, log: cfg.Logger, wake: make(chan struct{}, 1),
+		db: db, cfg: cfg, tsa: &tsa.Client{URL: cfg.TSAURL, HTTP: cfg.HTTP}, log: cfg.Logger, wake: make(chan string, 64),
 		webhooks: webhookClient(cfg.HTTP, cfg.Development, cfg.WebhookPrivate), Now: time.Now,
 	}
 }
