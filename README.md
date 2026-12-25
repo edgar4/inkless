@@ -16,7 +16,7 @@ go install github.com/edgar4/inkless/cmd/inkless@latest
 inkless dev
 ```
 
-Or run `docker run --rm -p 127.0.0.1:8080:8080 -v inkless:/data ghcr.io/edgar4/inkless:v0.5.0 dev`.
+Or run `docker run --rm -p 127.0.0.1:8080:8080 -v inkless:/data ghcr.io/edgar4/inkless:v0.6.0 dev`.
 
 There's nothing to configure. `inkless dev` creates an app for you, saves its API key in `.inkless/dev.env` and prints a link to sign a sample lease. Email codes appear in the terminal. It uses test keys, so keep it for development.
 
