@@ -43,20 +43,6 @@ type Input struct {
 	Timestamper Timestamper
 }
 
-// Build links ev's events, canonicalises it and assembles the package.
-// The caller fills ev.Document from the original and final PDFs.
-func Build(ctx context.Context, ev *evidence.Evidence, in Input) ([]byte, error) { //nolint:gocritic // hugeParam: exported signature is used by other packages
-	ev.Format = evidence.Format
-	if err := Link(ev.Events); err != nil {
-		return nil, err
-	}
-	evJSON, err := evidence.Canonical(ev)
-	if err != nil {
-		return nil, fmt.Errorf("canonicalise evidence: %w", err)
-	}
-	return Assemble(ctx, ev.Request.ID, evJSON, in)
-}
-
 // Assemble signs evidenceJSON, timestamps the JWS and zips the package.
 func Assemble(ctx context.Context, requestID string, evidenceJSON []byte, in Input) ([]byte, error) { //nolint:gocritic // hugeParam: exported signature is used by other packages
 	if in.Signer == nil || in.Timestamper == nil || len(in.SealChain) == 0 || len(in.KeyList) == 0 {

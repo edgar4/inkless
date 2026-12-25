@@ -69,6 +69,10 @@ func checkToken(token, message []byte, roots *x509.CertPool) (Status, time.Time,
 
 var byteRangePattern = regexp.MustCompile(`/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]`)
 
+// maxSealCandidates bounds how many /ByteRange entries are tried, last first,
+// so a file full of them cannot make verification decode its gap each time.
+const maxSealCandidates = 8
+
 // byteRanges returns every /ByteRange array in data. The PDF is not parsed:
 // a parser would add attack surface, and the digests and signatures that
 // decide integrity are computed over data itself, so a misleading entry can
@@ -116,7 +120,7 @@ func checkSeal(data []byte, opts *Options, extra []*x509.Certificate, keys keyLi
 	var p7 *pkcs7.PKCS7
 	var failSeal, failDoc Check
 	covering := 0
-	for i := len(candidates) - 1; i >= 0; i-- {
+	for i := len(candidates) - 1; i >= 0 && covering < maxSealCandidates; i-- {
 		br := candidates[i]
 		if br[2] > size || br[3] != size-br[2] {
 			continue

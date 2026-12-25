@@ -50,9 +50,9 @@ Run Inkless on your own subdomain, such as `sign.example.com`, so the address ma
 
 ### 1. Upload the PDF
 
-Send the PDF to `POST /v1/documents` with `Content-Type: application/pdf` and its SHA-256 digest in `X-Expected-SHA256`. Inkless rejects encrypted PDFs, PDFs that already have a signature and files over the [upload limits](operations.md#built-in-limits).
+Send the PDF to `POST /v1/documents` with `Content-Type: application/pdf`. To have Inkless check that it arrived intact, add its SHA-256 digest in `X-Expected-SHA256`. Servers up to v0.5.0 require it. Inkless rejects encrypted PDFs, PDFs that already have a signature and files over the [upload limits](operations.md#built-in-limits).
 
-For a lease with an appendix, send both files as `pdf` parts of a `multipart/form-data` request. Inkless combines them in the order you send them. For this upload, calculate `X-Expected-SHA256` over the whole encoded body. In Go, use `client.UploadDocuments`. To combine them locally, use `inkless merge`.
+For a lease with an appendix, send both files as `pdf` parts of a `multipart/form-data` request. Inkless combines them in the order you send them. For this upload, `X-Expected-SHA256` covers the whole encoded body. In Go, use `client.UploadDocuments`. To combine them locally, use `inkless merge`.
 
 ### 2. Choose who signs and when
 
@@ -102,12 +102,12 @@ In development, the email's link appears in the terminal or in Mailpit.
 
 ## Placing signatures
 
-Use server and Go module v0.3.0 or later. Call `in.SetSignatureFields(fields)` before creating the request. This sets consent version `v2` and saves the positions in `metadata.signature_fields`. Older servers reject `v2`.
+Send `signature_fields` when you create the request. In Go, set `SignatureFields`. Inkless picks the matching consent text (`v2`, or `v4` with `app_session`) and returns the positions in `metadata.signature_fields`. A server at v0.5.0 or earlier needs `consent_version` and `metadata.signature_fields` instead, which newer servers still accept.
 
-Each person draws once and agrees to show that mark in all their assigned spots and on the summary. Drawing needs JavaScript. With the default `v1` consent, people can sign without drawing.
+Each person draws once and agrees to show that mark in all their assigned spots and on the summary. Drawing needs JavaScript. Without signature fields, people can sign without drawing.
 
 ```json
-{"consent_version":"v2","metadata":{"signature_fields":[{"signer":"buyer","page":2,"x":1000,"y":7500,"width":2500,"height":600}]}}
+{"signature_fields":[{"signer":"buyer","page":2,"x":1000,"y":7500,"width":2500,"height":600}]}
 ```
 
 The example puts the buyer's signature on page 2, starting 10% from the left and 75% from the top. It spans 25% of the page width and 6% of its height.
@@ -119,7 +119,7 @@ The example puts the buyer's signature on page 2, starting 10% from the left and
 
 ## Reuse a verified login and review
 
-If your app already verifies signers and shows the exact PDF, choose `app_session` on a new request. Use consent `v3` for the summary alone or `v4` for assigned fields. Existing requests and the default `email_code` policy keep their separate email check.
+If your app already verifies signers and shows the exact PDF, choose `app_session` on a new request. Inkless uses consent `v3` for the summary alone or `v4` with signature fields. Existing requests and the default `email_code` policy keep their separate email check.
 
 1. Show all pages. Compare the digest of the displayed file with the issued PDF. If Inkless has no record of that review, the signer must open the PDF in Inkless.
 2. When the signer chooses to continue, set `assertion.assurance` to `app_session` for a verified email account or `app_review` for document review alone. Send the original login time, never the time a token was refreshed.
@@ -131,7 +131,7 @@ Anyone who controls a trusted session can sign without another inbox check. Inkl
 
 ## Retry a request safely
 
-Suppose your app uploads a lease and the connection drops before you get a response. Retry with the same `Idempotency-Key` to avoid doing the work twice. Use 1–255 characters. Inkless remembers the key for 24 hours. The verification endpoint requires this header but saves nothing.
+Suppose your app uploads a lease and the connection drops before you get a response. Retry with the same `Idempotency-Key` to avoid doing the work twice. Use 1–255 characters. Inkless remembers the key for 24 hours. The verification endpoint saves nothing and needs no key, except on servers up to v0.5.0.
 
 | What happened | What to do |
 | --- | --- |
@@ -159,9 +159,11 @@ To catch updates your app missed, poll `GET /v1/signing-requests?updated_since=.
 
 Start the next poll a little earlier, for example five minutes before that time. A database change can finish late with an earlier timestamp. Use `id` and `sequence` to skip repeats.
 
+A completed request's files follow a moment later, and `artifacts_ready` turns `true` without a new `sequence` or `updated_at`. Keep asking for the files of a completed request until you have them, as [`examples/receiver`](https://github.com/edgar4/inkless/blob/main/examples/receiver/main.go) does.
+
 ## Go client
 
-This short example skips error handling. Check each error before using the result. See the [complete Go example](https://github.com/edgar4/inkless/blob/main/examples/client/main.go) for a working webhook receiver.
+This short example skips error handling. Check each error before using the result. See the [complete Go example](https://github.com/edgar4/inkless/blob/main/examples/client/main.go), and [`examples/receiver`](https://github.com/edgar4/inkless/blob/main/examples/receiver/main.go) for a webhook receiver.
 
 ```go
 c := client.FromEnv()
@@ -181,7 +183,7 @@ If your app might restart during a request, save each key with its operation. Me
 
 ## TypeScript client
 
-[`inkless-client`](https://www.npmjs.com/package/inkless-client) works the same way in Node.js 20 or later. It has no runtime dependencies, and its types come from the OpenAPI description.
+[`inkless-client`](https://www.npmjs.com/package/inkless-client) works the same way in Node.js 20.3 or later. It has no runtime dependencies, and its types come from the OpenAPI description.
 
 ```bash
 npm install inkless-client
@@ -226,6 +228,28 @@ To keep the files on your computer, use [offline verification](verification.md) 
 
 Check your current version before upgrading. The notes below cover changes in behavior. All existing endpoints, fields and event names stayed in place.
 
+### Next release
+
+Upgrade to v0.5.0 and start it once before installing this release. Its database updates start from the v0.5.0 layout, and an older database refuses to start. With several servers on one database, stop the old ones before starting this release: the two versions count a signer's attempts separately.
+
+#### Changes for operators
+
+- `inkless serve` always needs the production settings. For development, run `inkless dev`, also in Docker (`docker run ... dev`). `INKLESS_DEV` is gone: `inkless dev` listens where `INKLESS_ADDR` says.
+- The first `keys publish -chain` also sets the seal roots when the chain ends in its root certificate. Pass `-seal-ca` only for other roots.
+- `keys trust` finds the `inkless dev` database when you run it next to it, as `apps` and `doctor` do.
+- An AWS KMS key that isn't `ECC_NIST_P256` is refused when Inkless opens it. Evidence already required P-256.
+- Each signer's counts of opened links, emailed codes and wrong codes start again from zero at the upgrade, which also ends a lockout early.
+- Inkless no longer reads PDFs that a v0.1.0 release candidate saved inside the database. They stay in the database. Files uploaded with v0.1.0 or later are in the document store and are unaffected.
+- The [deployment templates](production.md#7-run) pass `INKLESS_DATABASE_URL` and `INKLESS_WEBHOOK_PRIVATE` to the container, and mount `./secrets` for a key file. `./backup.sh` refuses to run with a database server outside the templates.
+
+#### Changes for app developers
+
+- [`signature_fields`](#placing-signatures) is a field of a new request, and Inkless picks the consent version: `v3` for `app_session`, `v2` or `v4` with signature fields. In Go, set `SignatureFields`; `SetSignatureFields` is gone.
+- `X-Expected-SHA256` is optional on uploads. `POST /v1/verify` needs no `Idempotency-Key`.
+- Inkless seals the files right after the last signature instead of while the last signer waits. `artifacts_ready` can be `false` for a moment after they return to your app. Wait for `request.completed` or use `WaitForArtifacts`.
+- The Go `verify.Options` has no `Limits` field, and `client.New` ignores a trailing slash in the URL.
+- The TypeScript client needs Node.js 20.3, gives up on a request after 30 seconds and adds `uploadDocuments` for several PDFs.
+
 ### v0.5.0
 
 - `inkless dev` starts a development server with an app and a sample document, and needs no configuration. The `api` and `apps` commands and `client.FromEnv` read its settings. See the [quick start](quickstart.md).
@@ -256,7 +280,7 @@ Use consent `v2` to [choose where signatures go](#placing-signatures). The `requ
 - Replace `INKLESS_KMS_KEY` with `INKLESS_SIGNING_KEY=awskms:<key id>`. Remove the old variable or startup fails. Pass `-key URL` in place of `-kms KEY_ID` to `keys add` and `keys csr`. You can also use [Transit or a file](adr/0011-key-providers.md).
 - To reach a private or shared network from production webhooks, set `INKLESS_WEBHOOK_PRIVATE=true`. The default blocks 10/8, 172.16/12, 192.168/16, fc00::/7 and 100.64/10. The AWS metadata address `fd00:ec2::254` stays blocked.
 - Use `inkless blobs gc` to clean up unused files. S3 uploads now overwrite existing objects so reuploading a damaged file can repair it.
-- Set `INKLESS_DEV=true` to listen outside loopback in development. Test servers refuse databases with published production keys. Production servers check the seal certificate's dates, permitted use and issuer at startup and reject CA certificates.
+- Test servers refuse databases with published production keys. Production servers check the seal certificate's dates, permitted use and issuer at startup and reject CA certificates.
 
 #### Changes for app developers
 

@@ -15,8 +15,8 @@ const mergeTimeout = 30 * time.Second
 
 var mergeSlots = make(chan struct{}, 2)
 
-// Merge checks each part with Inspect, concatenates their pages in order and
-// checks the result against l. It returns the result and its page count. A
+// Merge checks the structure of each part, concatenates their pages in order
+// and checks the result with Inspect. It returns the result and its page count. A
 // single part is returned unchanged. At most two merges run at once and each
 // is canceled after 30 seconds; a canceled ctx or timeout returns its error.
 //
@@ -40,7 +40,7 @@ func Merge(ctx context.Context, parts [][]byte, l Limits) (merged []byte, pages 
 	rs := make([]io.ReadSeeker, len(parts))
 	total := 0
 	for i, p := range parts {
-		if pages, err = Inspect(p, l); err != nil {
+		if pages, err = structure(p, l); err != nil {
 			return nil, 0, fmt.Errorf("part %d: %w", i+1, err)
 		}
 		if total += pages; total > l.MaxPages {

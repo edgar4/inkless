@@ -26,7 +26,6 @@ func Run(t *testing.T, open func(t *testing.T) storage.Store) {
 		{"Deliveries", testDeliveries},
 		{"Idempotency", testIdempotency},
 		{"Artifacts", testArtifacts},
-		{"Legacy content", testLegacyContent},
 		{"Applications", testApplications},
 		{"Constraints", testConstraints},
 		{"Settings", testSettings},
@@ -62,7 +61,7 @@ func seed(t *testing.T, s storage.Store, n int) []string {
 			if err := x.InsertApplication(ctx, storage.Application{ID: "app_1", Name: "Synthetic", AllowedOrigins: []string{"https://a.example.test"}, CreatedAt: t0}); err != nil {
 				return err
 			}
-			if err := x.InsertDocument(ctx, storage.Document{ID: "doc_1", ApplicationID: "app_1", SHA256: "00", Size: 3, Pages: 1, CreatedAt: t0}, []byte("pdf")); err != nil {
+			if err := x.InsertDocument(ctx, storage.Document{ID: "doc_1", ApplicationID: "app_1", SHA256: "00", Size: 3, Pages: 1, CreatedAt: t0}); err != nil {
 				return err
 			}
 		}
@@ -94,9 +93,13 @@ func testRequests(t *testing.T, s storage.Store) {
 		if r.Version != 1 || len(r.Signers) != 2 || r.Signers[0].Ref != "a" || !r.CreatedAt.Equal(t0) || r.IssuedAt != nil || string(r.Metadata) != "{}" {
 			t.Errorf("read back %+v", r)
 		}
+		if r.DocumentSHA256 != "00" || r.DocumentSize != 3 || r.DocumentPages != 1 || r.Sealed || r.Signers[0].CountedAt != nil {
+			t.Errorf("document and counters read back %+v", r)
+		}
 		stale := *r
 		r.State, r.Sequence, r.IssuedAt = "partially_signed", 3, &t0
 		r.Signers[0].State, r.Signers[0].SignedAt = "signed", &t0
+		r.Signers[1].Opens, r.Signers[1].Sends, r.Signers[1].Fails, r.Signers[1].CountedAt = 1, 2, 3, &t0
 		if err = x.UpdateRequest(ctx, r); err != nil || r.Version != 2 {
 			t.Errorf("update: %v version %d", err, r.Version)
 		}
@@ -106,6 +109,9 @@ func testRequests(t *testing.T, s storage.Store) {
 		got, _ := x.Request(ctx, ids[0])
 		if got.State != "partially_signed" || got.Signers[0].SignedAt == nil || !got.IssuedAt.Equal(t0) || got.Version != 2 {
 			t.Errorf("after update %+v", got)
+		}
+		if c := got.Signers[1]; c.Opens != 1 || c.Sends != 2 || c.Fails != 3 || c.CountedAt == nil || !c.CountedAt.Equal(t0) {
+			t.Errorf("counters after update %+v", c)
 		}
 		if _, err = x.Request(ctx, "missing"); !errors.Is(err, storage.ErrNotFound) {
 			t.Errorf("missing: %v", err)
@@ -394,8 +400,11 @@ func testArtifacts(t *testing.T, s storage.Store) {
 			}
 		}
 		a, err := x.Artifacts(ctx, id)
-		if err != nil || a.FinalPDFSHA256 != "first" || a.EvidenceSHA256 != "first-e" || len(a.FinalPDF) != 0 || len(a.Evidence) != 0 {
+		if err != nil || a.FinalPDFSHA256 != "first" || a.EvidenceSHA256 != "first-e" {
 			t.Errorf("%v %v", a, err)
+		}
+		if r, rerr := x.Request(ctx, id); rerr != nil || !r.Sealed {
+			t.Errorf("request not marked sealed: %+v %v", r, rerr)
 		}
 		if u, _ := x.UnsealedRequests(ctx, t0.Add(time.Hour), 10); len(u) != 0 {
 			t.Errorf("still unsealed %v", u)
@@ -407,32 +416,6 @@ func testArtifacts(t *testing.T, s storage.Store) {
 			if ok, err := x.BlobReferenced(ctx, sum); !ok || err != nil {
 				t.Errorf("artifact blob %s: %v %v", sum, ok, err)
 			}
-		}
-		return nil
-	})
-}
-
-func testLegacyContent(t *testing.T, s storage.Store) {
-	ctx := t.Context()
-	ids := seed(t, s, 1)
-	tx(ctx, t, s, func(x storage.Tx) error {
-		if err := x.InsertDocument(ctx, storage.Document{ID: "doc_2", ApplicationID: "app_1", SHA256: "11", Size: 3, Pages: 1, CreatedAt: t0}, nil); err != nil {
-			return err
-		}
-		for id, want := range map[string]string{"doc_1": "pdf", "doc_2": ""} {
-			if b, err := x.DocumentContent(ctx, id); err != nil || string(b) != want {
-				t.Errorf("%s: %q %v", id, b, err)
-			}
-		}
-		if _, err := x.DocumentContent(ctx, "doc_missing"); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("missing document: %v", err)
-		}
-		return x.InsertArtifacts(ctx, storage.Artifacts{RequestID: ids[0], FinalPDF: []byte("f"), Evidence: []byte("e"), CreatedAt: t0})
-	})
-	tx(ctx, t, s, func(x storage.Tx) error {
-		a, err := x.Artifacts(ctx, ids[0])
-		if err != nil || string(a.FinalPDF) != "f" || string(a.Evidence) != "e" || a.FinalPDFSHA256 != "" || a.EvidenceSHA256 != "" {
-			t.Errorf("%+v %v", a, err)
 		}
 		return nil
 	})
@@ -576,10 +559,8 @@ func testInvites(t *testing.T, s storage.Store) {
 		if err != nil {
 			return err
 		}
-		for _, sg := range r.Signers {
-			if sg.Ref == "a" && (sg.InvitedAt == nil || !sg.InvitedAt.Equal(due) || sg.InviteDueAt != nil) {
-				t.Errorf("signer a: %+v", sg)
-			}
+		if sg := r.Signers[0]; sg.Ref != "a" || sg.InvitedAt == nil || !sg.InvitedAt.Equal(due) || sg.InviteDueAt != nil {
+			t.Errorf("signer a: %+v", sg)
 		}
 		return nil
 	})

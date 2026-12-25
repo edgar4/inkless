@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -91,20 +90,15 @@ func TestTransportClass(t *testing.T) {
 	}
 }
 
-type limitsTx struct {
-	storage.Tx
-	stored []byte
-}
-
-func (x limitsTx) Setting(context.Context, string) ([]byte, error) { return x.stored, nil }
-
 func TestSignerLimitsReset(t *testing.T) {
 	last := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	stored, _ := json.Marshal(signerLimits{Sessions: 10, Sends: 10, Fails: 10, Last: last})
 	for at, kept := range map[time.Time]bool{last.Add(23 * time.Hour): true, last.Add(24 * time.Hour): false} {
-		l, err := loadLimits(context.Background(), limitsTx{stored: stored}, "req", "s1", at)
-		if err != nil || (l.Fails == 10) != kept || (l.Sessions == 10) != kept {
-			t.Errorf("at %v: %+v %v, kept %v", at.Sub(last), l, err, kept)
+		r := &storage.Request{Signers: []storage.Signer{{Ref: "s1", Opens: 10, Sends: 10, Fails: 10, CountedAt: &last}}}
+		if sg := signerOf(r, "s1", at); (sg.Fails == 10) != kept || (sg.Opens == 10) != kept || (sg.Sends == 10) != kept {
+			t.Errorf("at %v: %+v, kept %v", at.Sub(last), sg, kept)
+		}
+		if signerOf(r, "missing", at) != nil {
+			t.Error("unknown signer found")
 		}
 	}
 }

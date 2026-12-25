@@ -46,7 +46,7 @@ func TestSeal(t *testing.T) {
 		TSAURL:  srv.URL,
 		At:      now,
 		Fields:  []seal.Field{{Page: 1, X: 1000, Y: 2000, Width: 2400, Height: 700, Drawing: [][][]int{{{30, 50}, {450, 190}}}}},
-		Summary: []string{"Signing summary", "Request req_x (synthetic). Signer One <signer1@example.com> signed. Ação çé (Latin-1) and ✓ (unsupported)."},
+		Summary: []string{"Signing summary", "Request req_x (synthetic). Signer One <signer1@example.com> signed. Ação çé (Latin-1) and ✓ (unsupported).", "/ByteRange[0 ********** ********** **********]"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -173,6 +173,39 @@ func verifyFinal(t *testing.T, final []byte, pki *devpki.Set) {
 	}
 	if s.TimestampStatus != "valid" || !s.TimestampTrusted {
 		t.Fatalf("timestamp status=%q trusted=%v warnings=%v", s.TimestampStatus, s.TimestampTrusted, s.Warnings)
+	}
+}
+
+func TestTimestampPasswordStaysOutOfErrors(t *testing.T) {
+	pki, err := devpki.New(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var user, password string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, password, _ = r.BasicAuth()
+		http.Error(w, strings.Repeat("unavailable ", 1000), http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	login := "tsa-user:tsa-secret"
+	try := func() error {
+		_, sealErr := seal.Seal(context.Background(), fixture.SyntheticPDF("Synthetic"), seal.Options{
+			Signer: pki.Seal.Key, Chain: []*x509.Certificate{pki.Seal.Cert}, At: time.Now(),
+			TSAURL: strings.Replace(srv.URL, "://", "://"+login+"@", 1),
+		})
+		return sealErr
+	}
+	if err = try(); err == nil || user != "tsa-user" || password != "tsa-secret" {
+		t.Fatalf("the authority got %q %q, err = %.500v", user, password, err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "503") || strings.Contains(msg, "unavailable") {
+		t.Fatalf("want the status without the response body: %.500s", msg)
+	}
+	srv.Close()
+	for _, login = range []string{login, ":tsa-secret"} {
+		if err = try(); err == nil || strings.Contains(err.Error(), "tsa-secret") {
+			t.Fatalf("%s: err = %v", login, err)
+		}
 	}
 }
 

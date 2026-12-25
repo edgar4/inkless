@@ -6,7 +6,7 @@ The first server required PostgreSQL. We wanted people to try Inkless without se
 
 ## How drivers share code
 
-The URL selects the driver. Inkless uses modernc.org/sqlite for SQLite, pgx for PostgreSQL and go-sql-driver for MySQL. Each supplies its own SQL dialect and migrations to `storage/sqlstore`. All store time as whole Unix microseconds to compare it consistently.
+The URL selects the driver. Inkless uses modernc.org/sqlite for SQLite, pgx for PostgreSQL and go-sql-driver for MySQL. Each supplies its SQL dialect to `storage/sqlstore`. SQLite and PostgreSQL share the schema there, and MySQL supplies its own. All store time as whole Unix microseconds to compare it consistently.
 
 The service sees only `storage.Store` and `Tx`. Drivers that use `database/sql` can reuse the shared code. Others can implement `Store` directly. Every driver runs `storage/storagetest`.
 

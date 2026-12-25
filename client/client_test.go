@@ -39,9 +39,12 @@ func serve(t *testing.T, status int, resp string) (*client.Client, *seen) {
 }
 
 func TestNewDefaultTimeout(t *testing.T) {
-	c := client.New("https://inkless.example.test", "k")
+	c := client.New("https://inkless.example.test/", "k")
 	if c.HTTP == nil || c.HTTP.Timeout != client.DefaultTimeout || client.DefaultTimeout != 30*time.Second {
 		t.Fatalf("unexpected http client: %+v", c.HTTP)
+	}
+	if c.BaseURL != "https://inkless.example.test" {
+		t.Fatalf("base URL keeps its trailing slash: %q", c.BaseURL)
 	}
 }
 

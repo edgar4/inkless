@@ -15,7 +15,9 @@ services:
       VAULT_TOKEN: ${VAULT_TOKEN:-}
       INKLESS_SMTP_URL: ${INKLESS_SMTP_URL:?set INKLESS_SMTP_URL in .env}
       INKLESS_TSA_URL: ${INKLESS_TSA_URL:?set INKLESS_TSA_URL in .env}
+      INKLESS_DATABASE_URL: ${INKLESS_DATABASE_URL:-}
       INKLESS_BLOB_URL: ${INKLESS_BLOB_URL:-}
+      INKLESS_WEBHOOK_PRIVATE: ${INKLESS_WEBHOOK_PRIVATE:-}
       INKLESS_TRUST_PROXY: "true"
       AWS_REGION: ${AWS_REGION:-}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
@@ -23,6 +25,7 @@ services:
     volumes:
       - data:/data
       - ./keys:/keys:ro
+      - ./secrets:/run/secrets:ro
 
   caddy:
     image: caddy:2

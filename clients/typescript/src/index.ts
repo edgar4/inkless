@@ -20,6 +20,7 @@ export type Artifact = "final.pdf" | "evidence.zip";
 export const DEFAULT_BASE_URL = "http://127.0.0.1:8080";
 export const DEV_ENV_FILE = ".inkless/dev.env";
 export const WEBHOOK_TOLERANCE_SECONDS = 300;
+const TIMEOUT_MS = 30_000;
 
 /** An error response from the API. `hint` suggests a fix for common mistakes. */
 export class InklessError extends Error {
@@ -109,7 +110,9 @@ export class Inkless {
     const headers: Record<string, string> = { Authorization: `Bearer ${this.apiKey}`, ...c.headers };
     if (c.contentType) headers["Content-Type"] = c.contentType;
     if (method === "POST") headers["Idempotency-Key"] = c.key || idempotencyKey();
-    const resp = await this.fetch(this.baseUrl + path, { method, headers, body: c.body, redirect: "manual", signal: c.signal });
+    const timeout = AbortSignal.timeout(TIMEOUT_MS);
+    const signal = c.signal ? AbortSignal.any([c.signal, timeout]) : timeout;
+    const resp = await this.fetch(this.baseUrl + path, { method, headers, body: c.body, redirect: "manual", signal });
     if (resp.status >= 300) {
       const text = await resp.text();
       let err: { code?: string; message?: string; hint?: string } = {};
@@ -129,15 +132,32 @@ export class Inkless {
   }
 
   uploadDocument(pdf: Uint8Array, key?: string): Promise<Document> {
+    return this.upload([pdf], "application/pdf", key);
+  }
+
+  /** Merges PDFs, in order, into one stored document. */
+  uploadDocuments(pdfs: Uint8Array[], key?: string): Promise<Document> {
+    // Derived from the files: a retry must send identical bytes to match the idempotency record.
+    const boundary = sha256(pdfs);
+    const head = `--${boundary}\r\nContent-Disposition: form-data; name="pdf"; filename="document.pdf"\r\nContent-Type: application/pdf\r\n\r\n`;
+    const parts = pdfs.flatMap((pdf) => [head, pdf, "\r\n"]);
+    return this.upload([...parts, `--${boundary}--\r\n`], `multipart/form-data; boundary=${boundary}`, key);
+  }
+
+  private upload(parts: (string | Uint8Array)[], contentType: string, key?: string): Promise<Document> {
     return this.call<Document>("POST", "/v1/documents", {
       key,
-      body: new Blob([pdf as Uint8Array<ArrayBuffer>]),
-      contentType: "application/pdf",
-      headers: { "X-Expected-SHA256": createHash("sha256").update(pdf).digest("hex") },
+      body: new Blob(parts as BlobPart[]),
+      contentType,
+      headers: { "X-Expected-SHA256": sha256(parts) },
     });
   }
 
   createSigningRequest(input: CreateSigningRequest, key?: string): Promise<SigningRequest> {
+    // A server older than signature_fields would ignore it; naming the consent version makes it refuse instead.
+    if (input.signature_fields?.length && !input.consent_version) {
+      input = { ...input, consent_version: input.assurance === "app_session" ? "v4" : "v2" };
+    }
     return this.post("/v1/signing-requests", input, key);
   }
 
@@ -214,6 +234,12 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     const t = setTimeout(() => (signal?.removeEventListener("abort", abort), resolve()), ms);
     signal?.addEventListener("abort", abort, { once: true });
   });
+}
+
+function sha256(parts: (string | Uint8Array)[]): string {
+  const hash = createHash("sha256");
+  for (const part of parts) hash.update(part);
+  return hash.digest("hex");
 }
 
 function requestPath(id: string): string {

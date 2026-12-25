@@ -36,6 +36,8 @@ type api struct {
 	verifySlots chan struct{}
 }
 
+var errVerifyBusy = &service.Error{Status: 429, Code: "verify_busy", Message: "too many verifications are running; retry later"}
+
 type file struct {
 	contentType string
 	data        []byte
@@ -77,14 +79,15 @@ func (a *api) route(mux *http.ServeMux, pattern string, limit int64, store bool,
 		}
 		var body []byte
 		idem := r.Header.Get("Idempotency-Key")
+		if post && !store && len(a.verifySlots) == cap(a.verifySlots) {
+			// Verification is the only POST that is not stored. Refuse it
+			// before buffering its body when no slot is free.
+			a.writeErr(w, r, pattern, errVerifyBusy)
+			return
+		}
 		if post {
 			if body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, limit)); err != nil {
 				a.writeErr(w, r, pattern, bodyErr(err))
-				return
-			}
-			if idem == "" {
-				_, err = a.s.IdempotencyBegin(ctx, app, "", nil)
-				a.writeErr(w, r, pattern, err)
 				return
 			}
 		}
@@ -332,7 +335,7 @@ func (a *api) withTimeout(ctx context.Context, run func() any) (status int, resp
 	select {
 	case a.verifySlots <- struct{}{}:
 	default:
-		return 0, nil, &service.Error{Status: 429, Code: "verify_busy", Message: "too many verifications are running; retry later"}
+		return 0, nil, errVerifyBusy
 	}
 	done := make(chan any, 1)
 	go func() {

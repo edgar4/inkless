@@ -87,14 +87,11 @@ func (s *Service) OpenInvite(ctx context.Context, tok, ip, ua string) (string, e
 		if !r.Invite {
 			return errLinkInvalid
 		}
-		for _, sg := range r.Signers {
-			if sg.Ref == ref {
-				email = sg.Email
-			}
-		}
-		if email == "" {
+		sg := signerOf(r, ref, s.now())
+		if sg == nil {
 			return errLinkInvalid
 		}
+		email = sg.Email
 		return nil
 	})
 	if err != nil {
@@ -134,7 +131,6 @@ func (s *Service) sendInvite(ctx context.Context, d storage.SignerRef) error {
 	var msg mail.Message
 	err := s.tx(ctx, func(x storage.Tx) error {
 		msg = mail.Message{}
-		var sg storage.Signer
 		now := s.now()
 		ok, err := x.ClaimInvite(ctx, d.RequestID, d.Ref, now, now.Add(inviteRetry))
 		if err != nil || !ok {
@@ -144,11 +140,7 @@ func (s *Service) sendInvite(ctx context.Context, d storage.SignerRef) error {
 		if err != nil {
 			return err
 		}
-		for _, v := range r.Signers {
-			if v.Ref == d.Ref {
-				sg = v
-			}
-		}
+		sg := signerOf(r, d.Ref, now)
 		open := r.State == client.StateIssued || r.State == client.StatePartiallySigned
 		if !open || !now.Before(r.ExpiresAt) || (sg.State != client.SignerReady && sg.State != client.SignerViewed) {
 			return x.SetInvite(ctx, d.RequestID, d.Ref, sg.InvitedAt, nil)

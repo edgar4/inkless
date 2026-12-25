@@ -15,7 +15,7 @@ inkless verify -root "$(cat testdata/fixture/root.txt)" -seal-ca testdata/fixtur
   -tsa-ca testdata/fixture/tsa-ca.pem testdata/fixture/evidence.zip
 ```
 
-Look for `Result: passed`. To make a fresh sample, run `go run ./cmd/inkless-fixture -out /tmp/inkless-fixture`. It prints the matching command. Use the test keys only with test files.
+Look for `Result: passed`. To make a fresh sample, run `go run ./examples/e2e -out /tmp/inkless-sample`. It prints the matching command. Use the test keys only with test files.
 
 <a id="trust-inputs"></a>
 

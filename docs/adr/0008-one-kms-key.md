@@ -10,6 +10,6 @@ Our first deployment used an AWS KMS `ECC_NIST_P256` key with `SIGN_VERIFY`. The
 
 ## What this means for operators
 
-Choose a certificate authority that issues P-256 certificates. An RSA-only issuer won't work. The RSA support in `internal/seal` has [structural tests only](0007-strict-pades.md).
+Choose a certificate authority that issues P-256 certificates. An RSA-only issuer won't work, and Inkless refuses an AWS KMS key of any other type.
 
 If someone obtains the key, both files are at risk. [Mark the key ID as compromised](../key-management.md#compromise), revoke its certificate and move to a new key.

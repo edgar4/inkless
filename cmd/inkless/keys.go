@@ -201,7 +201,7 @@ func keysPublish(ctx context.Context, args []string, stderr io.Writer) (err erro
 			return err
 		}
 	}
-	st, err := openStore(ctx)
+	st, err := openStore(ctx, false)
 	if err != nil {
 		return err
 	}
@@ -218,7 +218,7 @@ func keysTrust(ctx context.Context, args []string, stderr io.Writer) (err error)
 	if *out == "" {
 		return usageError("-out is required")
 	}
-	st, err := openStore(ctx)
+	st, err := openStore(ctx, true)
 	if err != nil {
 		return err
 	}

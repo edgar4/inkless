@@ -5,8 +5,8 @@ services:
     command: [dev]
     environment:
       INKLESS_PUBLIC_URL: http://localhost:18480
-      INKLESS_DEV: "true"
       INKLESS_SIGNING_KEY: ""
       INKLESS_SMTP_URL: ""
       INKLESS_TSA_URL: ""
+      INKLESS_BLOB_URL: ""
     ports: ["127.0.0.1:18480:8080"]

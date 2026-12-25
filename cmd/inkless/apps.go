@@ -101,7 +101,7 @@ func runApps(sub string, args []string, stdout, stderr io.Writer) (err error) {
 		}
 	}
 	ctx := context.Background()
-	st, err := openStoreAt(ctx, databaseURL())
+	st, err := openStore(ctx, true)
 	if err != nil {
 		return err
 	}

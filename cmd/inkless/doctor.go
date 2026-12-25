@@ -7,7 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"path/filepath"
+	"os"
 	"time"
 
 	"github.com/edgar4/inkless/internal/service"
@@ -20,17 +20,13 @@ func runDoctor(stdout io.Writer) (err error) {
 		checks = append(checks, service.Check{Name: name, Status: service.CheckFail, Detail: err.Error()})
 		return printChecks(stdout, checks)
 	}
-	c, err := loadConfig()
+	public := os.Getenv("INKLESS_PUBLIC_URL")
+	c, err := loadConfig(os.Getenv("INKLESS_SIGNING_KEY") == "" && (public == "" || isLocalURL(public)))
 	if err != nil {
 		return fail("settings", err)
 	}
 	checks = append(checks, service.Check{Name: "settings", Status: service.CheckOK, Detail: mode(&c)})
-	if c.db == "" && fileExists(filepath.Join(devDir, "dev.db")) {
-		c.db = "sqlite:" + filepath.Join(devDir, "dev.db")
-		if c.blobs == "" {
-			c.blobs = "file:" + filepath.Join(devDir, "blobs")
-		}
-	}
+	c.db, c.blobs = storeURLs()
 	if c.db == "" && !fileExists("inkless.db") {
 		return fail("database", errors.New("no INKLESS_DATABASE_URL and no inkless.db here"))
 	}
@@ -50,7 +46,7 @@ func runDoctor(stdout io.Writer) (err error) {
 }
 
 func mode(c *config) string {
-	if c.dev() {
+	if c.dev {
 		return "development mode at " + c.public
 	}
 	return "production mode at " + c.public

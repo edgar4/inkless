@@ -14,7 +14,7 @@ Inkless checks the signer's own certificate, keeps the two sets of trusted roots
 
 Our first integration used Go 1.26, so we started with `v1.0.0-rc1`. After Inkless v0.1.0-rc.3, we moved to Go 1.27 and pdfsign `v1.0.0` to meet the library and pkcs7 requirements.
 
-The new library recommends its builder API. We kept `sign.SignWithData` because it lets us add the summary and enlarge the signature slot before signing. [Decision 0007](0007-strict-pades.md) explains how Inkless adjusts the signature to meet the PDF standard.
+The new library recommends its builder API. We kept `sign.SignWithData` because it lets us add the summary before signing. [Decision 0007](0007-strict-pades.md) explains how the signature meets the PDF standard.
 
 ## How we check upgrades
 

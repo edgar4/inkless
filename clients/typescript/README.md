@@ -1,6 +1,6 @@
 # inkless-client
 
-TypeScript client for [Inkless](https://github.com/edgar4/inkless), for Node.js 20 or later. It has no runtime dependencies. Types are generated from the OpenAPI description.
+TypeScript client for [Inkless](https://github.com/edgar4/inkless), for Node.js 20.3 or later. It has no runtime dependencies. Types are generated from the OpenAPI description.
 
 ```bash
 npm install inkless-client
@@ -21,7 +21,9 @@ await inkless.waitForArtifacts(request.id);
 const pdf = await inkless.artifact(request.id, "final.pdf");
 ```
 
-`startSigning` uploads, creates and issues in one call. Calling it again with the same key and arguments resumes after a crash. Errors are `InklessError` with `status`, `code` and, for common mistakes, a `hint`.
+`startSigning` uploads, creates and issues in one call. Calling it again with the same key and arguments resumes after a crash. Errors are `InklessError` with `status`, `code` and, for common mistakes, a `hint`. Every request times out after 30 seconds.
+
+`uploadDocuments([a, b])` merges several PDFs, in order, into one document. To place drawn signatures, pass `signature_fields` to `createSigningRequest` or `startSigning`.
 
 ## Webhooks
 

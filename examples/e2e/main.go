@@ -39,7 +39,7 @@ import (
 const returnURL = "https://app.example.test/after-signing"
 
 func main() {
-	out := flag.String("out", "", "directory to write final.pdf, evidence.zip and the trust anchors to")
+	out := flag.String("out", "", "directory to write final.pdf, evidence.zip and the files that verify them to")
 	flag.Parse()
 	if err := run(context.Background(), "sqlite", *out, log.Printf); err != nil {
 		log.Fatal(err)
@@ -126,29 +126,19 @@ func run(ctx context.Context, driver, out string, logf func(string, ...any)) err
 	logf("application %s", creds.ApplicationID)
 
 	pdf := fixture.SyntheticPDF("Synthetic tenancy agreement", "Landlord: Alex Example", "Tenant: Sam Sample", "Rent: 1 000 EUR per month")
-	doc, err := c.UploadDocument(ctx, pdf, client.IdempotencyKey())
-	if err != nil {
-		return err
-	}
 	signers := []client.SignerInput{
 		{Ref: "landlord", Name: "Alex Example", Email: "alex+" + run + "@example.test", Order: 1},
 		{Ref: "tenant", Name: "Sam Sample", Email: "sam+" + run + "@example.test", Order: 2},
 	}
-	draft := client.CreateSigningRequest{
-		DocumentID: doc.ID, Signers: signers, Routing: "sequential",
+	req, err := c.StartSigning(ctx, pdf, client.CreateSigningRequest{
+		Signers: signers, Routing: "sequential",
 		ExpiresAt: time.Now().Add(7 * 24 * time.Hour), ExternalRef: "lease-synthetic-1",
-	}
-	if fieldsErr := draft.SetSignatureFields([]client.SignatureField{
-		{Signer: "landlord", Page: 1, X: 1200, Y: 3000, Width: 2800, Height: 650},
-		{Signer: "tenant", Page: 1, X: 5700, Y: 3000, Width: 2800, Height: 650},
-	}); fieldsErr != nil {
-		return fieldsErr
-	}
-	req, err := c.CreateSigningRequest(ctx, draft, client.IdempotencyKey())
+		SignatureFields: []client.SignatureField{
+			{Signer: "landlord", Page: 1, X: 1200, Y: 3000, Width: 2800, Height: 650},
+			{Signer: "tenant", Page: 1, X: 5700, Y: 3000, Width: 2800, Height: 650},
+		},
+	}, "")
 	if err != nil {
-		return err
-	}
-	if req, err = c.Issue(ctx, req.ID, client.IdempotencyKey()); err != nil {
 		return err
 	}
 	logf("request %s issued", req.ID)
@@ -178,16 +168,8 @@ func run(ctx context.Context, driver, out string, logf func(string, ...any)) err
 		logf("%s signed, redirected to %s", sg.Ref, r.Location)
 	}
 
-	for {
-		if req, err = c.GetSigningRequest(ctx, req.ID); err != nil {
-			return err
-		}
-		if req.State == client.StateCompleted && req.ArtifactsReady {
-			break
-		}
-		if waitErr := sleep(ctx); waitErr != nil {
-			return fmt.Errorf("waiting for artifacts: state %s: %w", req.State, waitErr)
-		}
+	if req, err = c.WaitForArtifacts(ctx, req.ID, 50*time.Millisecond); err != nil {
+		return fmt.Errorf("waiting for artifacts: %w", err)
 	}
 	final, err := c.Artifact(ctx, req.ID, "final.pdf")
 	if err != nil {
@@ -206,9 +188,11 @@ func run(ctx context.Context, driver, out string, logf func(string, ...any)) err
 	}
 	logf("artifacts verified")
 	if out != "" {
-		if err := write(out, pki, final, pkg); err != nil {
+		if err := write(out, pki, keys.RootThumbprint, final, pkg); err != nil {
 			return err
 		}
+		logf("verify with: inkless verify -root %s -seal-ca %s -tsa-ca %s %s", keys.RootThumbprint,
+			filepath.Join(out, "seal-ca.pem"), filepath.Join(out, "tsa-ca.pem"), filepath.Join(out, "evidence.zip"))
 	}
 
 	var events []client.Event
@@ -237,11 +221,14 @@ func run(ctx context.Context, driver, out string, logf func(string, ...any)) err
 	return nil
 }
 
-func write(dir string, pki *devpki.Set, final, pkg []byte) error {
+func write(dir string, pki *devpki.Set, root string, final, pkg []byte) error {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("create output directory: %w", err)
 	}
-	for name, b := range map[string][]byte{"final.pdf": final, "evidence.zip": pkg, "seal-ca.pem": signer.CertPEM(pki.SealRoot.Cert), "tsa-ca.pem": signer.CertPEM(pki.TSARoot.Cert)} {
+	for name, b := range map[string][]byte{
+		"final.pdf": final, "evidence.zip": pkg, "root.txt": []byte(root + "\n"),
+		"seal-ca.pem": signer.CertPEM(pki.SealRoot.Cert), "tsa-ca.pem": signer.CertPEM(pki.TSARoot.Cert),
+	} {
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
 			return fmt.Errorf("write %s: %w", name, err)
 		}

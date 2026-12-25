@@ -116,7 +116,6 @@ func TestProductionKeys(t *testing.T) {
 	}
 	cli(t, "keys", "publish", "-list", list,
 		"-chain", write(t, dir, "chain.pem", append(signer.CertPEM(leaf), signer.CertPEM(ca)...)),
-		"-seal-ca", write(t, dir, "seal-ca.pem", signer.CertPEM(ca)),
 		"-tsa-ca", write(t, dir, "tsa-ca.pem", signer.CertPEM(pki.TSARoot.Cert)))
 	trust := filepath.Join(dir, "trust")
 	cli(t, "keys", "trust", "-out", trust)
@@ -124,7 +123,7 @@ func TestProductionKeys(t *testing.T) {
 		t.Fatalf("trust root %q, want %q", b, tp)
 	}
 
-	st, err := openStore(ctx)
+	st, err := openStore(ctx, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +159,7 @@ func TestProductionKeys(t *testing.T) {
 
 func mustStore(t *testing.T) storage.Store {
 	t.Helper()
-	st, err := openStore(context.Background())
+	st, err := openStore(context.Background(), false)
 	if err != nil {
 		t.Fatal(err)
 	}

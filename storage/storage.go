@@ -89,19 +89,14 @@ type Tx interface {
 	WebhookSecrets(ctx context.Context, appID string, now time.Time) ([]WebhookSecret, error)
 	ExpireWebhookSecrets(ctx context.Context, appID string, at time.Time) error
 
-	// InsertDocument stores d. content is the PDF for rows kept in the
-	// database; the service passes nil and keeps the bytes in its blob store.
-	InsertDocument(ctx context.Context, d Document, content []byte) error
+	InsertDocument(ctx context.Context, d Document) error
 	Document(ctx context.Context, id string) (*Document, error)
-	// DocumentContent returns the PDF bytes kept in the database, which are
-	// empty for documents whose bytes are in the blob store.
-	DocumentContent(ctx context.Context, id string) ([]byte, error)
 
 	// InsertRequest stores a request and its signers with Version 1.
 	InsertRequest(ctx context.Context, r *Request) error
 	Request(ctx context.Context, id string) (*Request, error)
-	// UpdateRequest writes r and its signers' mutable fields if the stored
-	// version equals r.Version, then increments r.Version.
+	// UpdateRequest writes the mutable fields of r and its signers if the
+	// stored version equals r.Version, then increments r.Version.
 	UpdateRequest(ctx context.Context, r *Request) error
 	// ListRequests returns ids of the application's requests ordered by
 	// (UpdatedAt, ID) strictly after (after, afterID).
@@ -166,7 +161,6 @@ type Tx interface {
 	// artifacts, which are kept.
 	InsertArtifacts(ctx context.Context, a Artifacts) error
 	Artifacts(ctx context.Context, requestID string) (*Artifacts, error)
-	HasArtifacts(ctx context.Context, requestID string) (bool, error)
 	// BlobReferenced reports whether a document or artifact refers to the
 	// blob with this SHA-256.
 	BlobReferenced(ctx context.Context, sha256Hex string) (bool, error)
@@ -217,8 +211,7 @@ type WebhookSecret struct {
 }
 
 // Document is the metadata of an uploaded PDF. Its bytes live in the blob
-// store under the key of SHA256, or in the database for rows written before
-// the blob store existed; see DocumentContent.
+// store under the key of SHA256.
 type Document struct {
 	ID            string
 	ApplicationID string
@@ -234,8 +227,8 @@ type Document struct {
 type SignerRef struct{ RequestID, Ref string }
 
 // Signer is a signer of a Request. UpdateRequest writes State, SignedAt,
-// DeclinedAt and DeclineReason; SetInvite writes InvitedAt and InviteDueAt;
-// the other fields are fixed at insertion.
+// DeclinedAt, DeclineReason and the counters; SetInvite writes InvitedAt and
+// InviteDueAt; the other fields are fixed at insertion.
 type Signer struct {
 	// Ref is unique within its request.
 	Ref   string
@@ -252,6 +245,11 @@ type Signer struct {
 	// InviteDueAt is when an invitation email should be sent; nil when none
 	// is pending.
 	InviteDueAt *time.Time
+	// Opens, Sends and Fails count the signer's opened links, emailed codes
+	// and wrong codes across all of their sessions. CountedAt is when one of
+	// them last grew.
+	Opens, Sends, Fails int
+	CountedAt           *time.Time
 }
 
 // Request is a signing request with its signers.
@@ -259,6 +257,11 @@ type Request struct {
 	ID            string
 	ApplicationID string
 	DocumentID    string
+	// DocumentSHA256, DocumentSize and DocumentPages describe the document.
+	// They are read with the request and ignored on writes.
+	DocumentSHA256 string
+	DocumentSize   int64
+	DocumentPages  int
 	// State is the request state, such as "draft" or "completed".
 	State          string
 	Routing        string
@@ -281,6 +284,9 @@ type Request struct {
 	UpdatedAt    time.Time
 	IssuedAt     *time.Time
 	EndedAt      *time.Time
+	// Sealed reports whether the request has artifacts. InsertArtifacts sets
+	// it; it is ignored on other writes.
+	Sealed bool
 	// Signers are ordered by (Order, Ref).
 	Signers []Signer
 	// Version is the optimistic-concurrency counter: 1 after InsertRequest
@@ -405,11 +411,7 @@ type Artifacts struct {
 	// those digests.
 	FinalPDFSHA256 string
 	EvidenceSHA256 string
-	// FinalPDF and Evidence are the bytes of rows kept in the database,
-	// written before the blob store existed; empty otherwise.
-	FinalPDF  []byte
-	Evidence  []byte
-	CreatedAt time.Time
+	CreatedAt      time.Time
 }
 
 // Opener opens a store from a URL whose scheme selected the driver. It

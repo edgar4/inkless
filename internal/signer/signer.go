@@ -118,7 +118,8 @@ func LoadPublished(ctx context.Context, st storage.Store) (*Published, error) {
 }
 
 // Publish validates and stores key material. Nil fields keep their stored
-// value.
+// value; the first seal chain published also sets the seal roots when it
+// ends in a self-signed certificate.
 func Publish(ctx context.Context, st storage.Store, p *Published) error {
 	if p.KeyList != nil {
 		if _, _, err := evidence.ParseKeyList(p.KeyList); err != nil {
@@ -141,8 +142,22 @@ func Publish(ctx context.Context, st storage.Store, p *Published) error {
 				return err
 			}
 		}
+		if root := selfSigned(p.SealChain); root != nil && p.SealRoots == nil {
+			_, err := x.InsertSetting(ctx, setSealRoots, root)
+			return err
+		}
 		return nil
 	})
+}
+
+// selfSigned returns the last certificate of a PEM chain if it signed itself,
+// so the first chain published also sets the seal roots.
+func selfSigned(chain []byte) []byte {
+	certs, _ := ParseCerts(chain)
+	if n := len(certs); n > 0 && certs[n-1].CheckSignatureFrom(certs[n-1]) == nil {
+		return CertPEM(certs[n-1])
+	}
+	return nil
 }
 
 // Production loads keys for the production signer k: the published seal

@@ -18,8 +18,8 @@ info:
 
     Give every new POST an `Idempotency-Key` of 1–255 characters. Each app
     must keep keys unique for 24 hours. A missing or overly long key returns
-    `400 idempotency_key_required`. The verification endpoint requires this
-    header but stores nothing.
+    `400 idempotency_key_required`. The verification endpoint stores nothing
+    and needs no key.
 
     - To retry, keep the same method, path, `Content-Type`, `X-Expected-SHA256` and body. Inkless returns the saved status and body with `Idempotent-Replayed: true`. This includes saved 4xx responses.
     - A different request with the same key returns `422 idempotency_key_reused`.
@@ -61,12 +61,12 @@ paths:
       description: |
         Send a PDF with `Content-Type: application/pdf`. To combine several PDFs, send one `pdf` part per file using `multipart/form-data`. Inkless keeps their order and checks each file and the combined result. If one fails, the error names that part.
 
-        Calculate `X-Expected-SHA256` over the entire request body. The whole body counts toward the 20 MiB limit. Inkless rejects mismatched digests, encrypted files, malformed files, existing signatures, PDFs it can't seal and PDFs over 20 MiB or 200 pages.
+        To have Inkless check that the upload arrived intact, send `X-Expected-SHA256`, calculated over the entire request body. The whole body counts toward the 20 MiB limit. Inkless rejects mismatched digests, encrypted files, malformed files, existing signatures, PDFs it can't seal and PDFs over 20 MiB or 200 pages.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
         - name: X-Expected-SHA256
           in: header
-          required: true
+          required: false
           description: SHA-256 of the body (for multipart, the whole encoded body) as 64 hexadecimal characters (case-insensitive, surrounding whitespace ignored).
           schema: { type: string, pattern: "^[0-9a-fA-F]{64}$" }
           example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
@@ -92,7 +92,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Document" }
         "400":
-          description: "`idempotency_key_required`, or `invalid_request` when `X-Expected-SHA256` is missing or not 64 hexadecimal characters, or a multipart body is malformed or has no `pdf` part"
+          description: "`idempotency_key_required`, or `invalid_request` when `X-Expected-SHA256` is not 64 hexadecimal characters, or a multipart body is malformed or has no `pdf` part"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorBody" }
@@ -411,8 +411,6 @@ paths:
         Inkless receives the files, checks them using the server's trusted keys and certificates, and returns a report without storing the uploads. To keep the files local, run `inkless verify`.
 
         Send `pdf` alone for `input: pdf`. Add `evidence` for `input: package`. The PDF must match `final.pdf` in the ZIP. Inkless ignores other parts. Read the report even on HTTP 200 because individual checks can fail.
-      parameters:
-        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -430,7 +428,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Report" }
         "400":
-          description: "`idempotency_key_required`, or `invalid_request` (body is not multipart/form-data, is malformed, or has no `pdf` part)"
+          description: "`invalid_request`: the body is not multipart/form-data, is malformed, or has no `pdf` part"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorBody" }
@@ -647,20 +645,20 @@ components:
         routing: { type: string, enum: [parallel, sequential], default: parallel }
         assurance: { type: string, enum: [email_code, app_session], default: email_code }
         invite_by_email: { type: boolean, default: false, description: "Inkless emails each signer a signing link when it is their turn, so you don't create sessions. Requires `email_code`. The evidence records the assertion method `email_invitation`." }
-        consent_version: { type: string, enum: [v1, v2, v3, v4], default: v1 }
+        consent_version: { type: string, enum: [v1, v2, v3, v4], description: "Leave it out and Inkless picks the consent text: `v1` for `email_code`, `v3` for `app_session`, and `v2` or `v4` when you send `signature_fields`." }
+        signature_fields:
+          type: array
+          minItems: 1
+          maxItems: 50
+          description: Where each signer's drawn signature goes. Give every signer at least one field; each signer then has to draw to sign. Keep fields separate. Measure from the top left after rotation. Each page dimension is 10000 units. Inkless returns them in `metadata.signature_fields`.
+          items: { $ref: "#/components/schemas/SignatureField" }
         locale: { type: string, enum: [en, pt-PT], default: en, description: Language of the signing pages and consent text. }
         expires_at: { type: string, format: date-time, description: In the future and within one year. Defaults to 30 days from now. }
         external_ref: { type: string, maxLength: 256, description: Inkless returns your app's reference unchanged. }
         metadata:
           type: object
-          description: Use up to 8 KiB. Inkless leaves v1 metadata alone. For v2 or v4 give each signer at least one signature field in `signature_fields`. Keep fields separate. Measure from the top left after rotation. Each page dimension is 10000 units.
+          description: Your app's own data, up to 8 KiB including `signature_fields`, which Inkless adds from the field above.
           additionalProperties: true
-          properties:
-            signature_fields:
-              type: array
-              minItems: 1
-              maxItems: 50
-              items: { $ref: "#/components/schemas/SignatureField" }
       examples:
         - document_id: doc_example
           signers:

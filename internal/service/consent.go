@@ -1,7 +1,19 @@
 package service
 
-// CurrentConsent is the default consent text version.
-const CurrentConsent = "v1"
+import "github.com/edgar4/inkless/client"
+
+// defaultConsent is the consent version of a request that names none.
+func defaultConsent(appSession, fields bool) string {
+	switch {
+	case appSession && fields:
+		return "v4"
+	case appSession:
+		return "v3"
+	case fields:
+		return client.FieldConsent
+	}
+	return "v1"
+}
 
 // consentTexts maps version and locale to the exact text shown to signers.
 // Published versions must never change; add a new version instead.

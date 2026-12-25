@@ -79,14 +79,10 @@ func (s *Service) createSession(ctx context.Context, app, id, ref string, assert
 		if !strings.EqualFold(strings.TrimSpace(a.Email), sg.Email) {
 			return errf(422, "assertion_email_mismatch", "assertion email does not match the signer's email")
 		}
-		lim, lerr := loadLimits(ctx, t.x, id, ref, t.now)
-		if lerr != nil {
-			return lerr
-		}
-		if lim.Fails >= maxSignerFails {
+		if sg.Fails >= maxSignerFails {
 			return errSignerLocked
 		}
-		if lim.Sessions >= maxSignerSessions {
+		if sg.Opens >= maxSignerSessions {
 			return errf(429, "too_many_sessions", "no more signing sessions can be created for this signer")
 		}
 		out.URL = strings.TrimRight(s.cfg.BaseURL, "/") + "/s/" + tok
@@ -163,15 +159,12 @@ func (s *Service) OpenSession(ctx context.Context, tok, ip, ua string) (string, 
 		if err != nil {
 			return err
 		}
-		lim, err := loadLimits(ctx, x, r.ID, ss.SignerRef, now)
-		if err != nil {
-			return err
-		}
-		if lim.Sessions >= maxSignerSessions {
+		sg := signerOf(r, ss.SignerRef, now)
+		if sg == nil || sg.Opens >= maxSignerSessions {
 			return errLinkInvalid
 		}
-		lim.Sessions++
-		if err := saveLimits(ctx, x, r, ss.SignerRef, lim); err != nil {
+		sg.Opens, sg.CountedAt = sg.Opens+1, &now
+		if err := x.UpdateRequest(ctx, r); err != nil {
 			return err
 		}
 		exp := now.Add(CeremonyTTL)
@@ -247,10 +240,6 @@ func (s *Service) Ceremony(ctx context.Context, secret string) (*Ceremony, error
 		if err != nil {
 			return err
 		}
-		d, err := x.Document(ctx, r.DocumentID)
-		if err != nil {
-			return err
-		}
 		a, err := x.Application(ctx, r.ApplicationID)
 		if err != nil {
 			return err
@@ -261,7 +250,7 @@ func (s *Service) Ceremony(ctx context.Context, secret string) (*Ceremony, error
 		}
 		c = &Ceremony{
 			Nonce: ss.Nonce, Branding: *b, Locale: r.Locale, RequestID: r.ID, Outcome: ss.Outcome,
-			DocumentSHA256: d.SHA256, Pages: d.Pages,
+			DocumentSHA256: r.DocumentSHA256, Pages: r.DocumentPages,
 			ConsentVersion: r.ConsentVersion, ConsentText: ConsentText(r.ConsentVersion, r.Locale),
 		}
 		fields, err := signatureFields(r.ConsentVersion, r.Metadata)
@@ -273,23 +262,17 @@ func (s *Service) Ceremony(ctx context.Context, secret string) (*Ceremony, error
 				c.Fields = append(c.Fields, f)
 			}
 		}
-		var sg storage.Signer
-		for _, x := range r.Signers {
-			if x.Ref == ss.SignerRef {
-				sg = x
-			}
+		now := s.now()
+		sg := signerOf(r, ss.SignerRef, now)
+		if sg == nil {
+			return errSessionInvalid
 		}
 		c.SignerName, c.SignerState, c.MaskedEmail = sg.Name, sg.State, maskEmail(sg.Email)
 		if ss.Outcome != "" {
 			c.ReturnURL = returnWith(ss.ReturnURL, r.ID, ss.Outcome)
 			return nil
 		}
-		lim, err := loadLimits(ctx, x, r.ID, ss.SignerRef, s.now())
-		if err != nil {
-			return err
-		}
-		c.CodeSendsLeft = min(CodeSends-ss.CodeSends, maxSignerSends-lim.Sends)
-		now := s.now()
+		c.CodeSendsLeft = min(CodeSends-ss.CodeSends, maxSignerSends-sg.Sends)
 		switch {
 		case !now.Before(*ss.CeremonyExpiresAt):
 			c.Closed = "session_expired"
@@ -301,7 +284,7 @@ func (s *Service) Ceremony(ctx context.Context, secret string) (*Ceremony, error
 			c.Closed = "not_your_turn"
 		case sg.State != client.SignerReady && sg.State != client.SignerViewed:
 			c.Closed = "signer_" + sg.State
-		case lim.Fails >= maxSignerFails:
+		case sg.Fails >= maxSignerFails:
 			c.Closed = "signer_locked"
 		default:
 			c.Open = true
@@ -357,18 +340,16 @@ func (s *Service) SendCode(ctx context.Context, secret string) error {
 		if ch != nil && ch.PassedAt != nil && ch.UsedAt == nil {
 			return nil
 		}
-		lim, err := loadLimits(ctx, x, r.ID, ss.SignerRef, s.now())
-		if err != nil {
-			return err
-		}
-		if ss.CodeSends >= CodeSends || lim.Sends >= maxSignerSends {
+		now := s.now()
+		sg := signerOf(r, ss.SignerRef, now)
+		if ss.CodeSends >= CodeSends || sg.Sends >= maxSignerSends {
 			return errf(429, "too_many_codes", "no more codes can be sent in this session")
 		}
 		n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
 		if err != nil {
 			return fmt.Errorf("generate code: %w", err)
 		}
-		code, now := fmt.Sprintf("%06d", n), s.now()
+		code := fmt.Sprintf("%06d", n)
 		chID = newID("chl")
 		ss.CodeSends++
 		if uerr := x.UpdateSession(ctx, ss); uerr != nil {
@@ -377,19 +358,15 @@ func (s *Service) SendCode(ctx context.Context, secret string) error {
 		if ierr := x.InsertChallenge(ctx, &storage.Challenge{ID: chID, SessionID: ss.ID, CodeHash: s.hmac("code", chID, code), CreatedAt: now, ExpiresAt: now.Add(CodeTTL)}); ierr != nil {
 			return ierr
 		}
-		lim.Sends++
-		if serr := saveLimits(ctx, x, r, ss.SignerRef, lim); serr != nil {
-			return serr
+		sg.Sends, sg.CountedAt = sg.Sends+1, &now
+		if uerr := x.UpdateRequest(ctx, r); uerr != nil {
+			return uerr
 		}
 		a, err := x.Application(ctx, r.ApplicationID)
 		if err != nil {
 			return err
 		}
-		for i := range r.Signers {
-			if sg := &r.Signers[i]; sg.Ref == ss.SignerRef {
-				msg = codeMessage(sg.Email, a.Name, r.Locale, code)
-			}
-		}
+		msg = codeMessage(sg.Email, a.Name, r.Locale, code)
 		return nil
 	})
 	if err != nil || msg.To == "" {
@@ -418,12 +395,10 @@ func (s *Service) refundCode(ctx context.Context, secret, chID string) error {
 		if err != nil {
 			return err
 		}
-		lim, err := loadLimits(ctx, x, r.ID, ss.SignerRef, s.now())
-		if err != nil {
-			return err
-		}
+		now := s.now()
+		sg := signerOf(r, ss.SignerRef, now)
 		ss.CodeSends = max(ss.CodeSends-1, 0)
-		lim.Sends = max(lim.Sends-1, 0)
+		sg.Sends, sg.CountedAt = max(sg.Sends-1, 0), &now
 		if uerr := x.UpdateSession(ctx, ss); uerr != nil {
 			return uerr
 		}
@@ -432,12 +407,12 @@ func (s *Service) refundCode(ctx context.Context, secret, chID string) error {
 			return err
 		}
 		if ch != nil && ch.ID == chID {
-			ch.ExpiresAt = s.now()
+			ch.ExpiresAt = now
 			if uerr := x.UpdateChallenge(ctx, ch); uerr != nil {
 				return uerr
 			}
 		}
-		return saveLimits(ctx, x, r, ss.SignerRef, lim)
+		return x.UpdateRequest(ctx, r)
 	})
 }
 
@@ -474,13 +449,10 @@ func (s *Service) VerifyCode(ctx context.Context, secret, code string) error {
 			ch.PassedAt = &now
 		} else {
 			result = errf(422, "code_incorrect", "the code is incorrect")
-			lim, lerr := loadLimits(ctx, x, r.ID, ss.SignerRef, s.now())
-			if lerr != nil {
-				return lerr
-			}
-			lim.Fails++
-			if serr := saveLimits(ctx, x, r, ss.SignerRef, lim); serr != nil {
-				return serr
+			sg := signerOf(r, ss.SignerRef, now)
+			sg.Fails, sg.CountedAt = sg.Fails+1, &now
+			if uerr := x.UpdateRequest(ctx, r); uerr != nil {
+				return uerr
 			}
 		}
 		return x.UpdateChallenge(ctx, ch)
@@ -510,13 +482,14 @@ func (s *Service) usable(ctx context.Context, x storage.Tx, ss *storage.Session)
 	if !now.Before(r.ExpiresAt) {
 		return nil, errExpired
 	}
-	for i := range r.Signers {
-		if sg := &r.Signers[i]; sg.Ref == ss.SignerRef && sg.State != client.SignerReady && sg.State != client.SignerViewed {
-			return nil, errf(409, "signer_not_ready", "signer is %s", sg.State)
-		}
-	}
-	if err := signerLocked(ctx, x, r.ID, ss.SignerRef, now); err != nil {
-		return nil, err
+	sg := signerOf(r, ss.SignerRef, now)
+	switch {
+	case sg == nil:
+		return nil, errSessionInvalid
+	case sg.State != client.SignerReady && sg.State != client.SignerViewed:
+		return nil, errf(409, "signer_not_ready", "signer is %s", sg.State)
+	case sg.Fails >= maxSignerFails:
+		return nil, errSignerLocked
 	}
 	return r, nil
 }
@@ -558,8 +531,7 @@ func passed(ctx context.Context, x storage.Tx, ss *storage.Session, r *storage.R
 // which signing requires. An embedded preview does not, because browsers may
 // render none or only part of it.
 func (s *Service) Document(ctx context.Context, secret, ip, ua string, full bool) ([]byte, error) {
-	var d *storage.Document
-	var legacy []byte
+	var sum string
 	err := s.tx(ctx, func(x storage.Tx) error {
 		ss, err := s.session(ctx, x, secret)
 		if err != nil {
@@ -585,16 +557,13 @@ func (s *Service) Document(ctx context.Context, secret, ip, ua string, full bool
 				return ferr
 			}
 		}
-		if d, err = x.Document(ctx, t.r.DocumentID); err != nil {
-			return err
-		}
-		legacy, err = x.DocumentContent(ctx, d.ID)
-		return err
+		sum = t.r.DocumentSHA256
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return s.getBlob(ctx, d.SHA256, legacy)
+	return s.getBlob(ctx, sum)
 }
 
 // Submission is a signer's form submission with the request metadata that
@@ -655,18 +624,14 @@ func (s *Service) Submit(ctx context.Context, secret string, sub *Submission) er
 		if sg.State != client.SignerReady && sg.State != client.SignerViewed {
 			return errf(409, "signer_not_ready", "signer is %s", sg.State)
 		}
-		if lerr := signerLocked(ctx, x, t.r.ID, ss.SignerRef, t.now); lerr != nil {
-			return lerr
+		if sg.Fails >= maxSignerFails {
+			return errSignerLocked
 		}
 		ch, err := passed(ctx, x, ss, t.r)
 		if err != nil {
 			return err
 		}
-		d, err := x.Document(ctx, t.r.DocumentID)
-		if err != nil {
-			return err
-		}
-		if sub.DocumentSHA256 != d.SHA256 {
+		if sub.DocumentSHA256 != t.r.DocumentSHA256 {
 			return errf(409, "document_mismatch", "the reviewed document is not the stored document")
 		}
 		if _, reviewed := appProof(t.r, ss); !sub.Decline && !reviewed && sg.State != client.SignerViewed {
@@ -677,7 +642,7 @@ func (s *Service) Submit(ctx context.Context, secret string, sub *Submission) er
 			proof.Method, proof.Attempts = evidence.ChallengeEmail, ch.Attempts
 		}
 		data := evidence.SignedData{
-			DocumentSHA256: d.SHA256,
+			DocumentSHA256: t.r.DocumentSHA256,
 			Consent:        evidence.ConsentRecord{Version: t.r.ConsentVersion, Accepted: sub.Consent},
 			Challenge:      proof,
 			Assertion:      ss.Assertion,
@@ -745,20 +710,16 @@ func (s *Service) Submit(ctx context.Context, secret string, sub *Submission) er
 		return err
 	}
 	if completed != "" {
-		if err := s.Finalize(ctx, completed); err != nil {
-			s.log.ErrorContext(ctx, "finalize failed; the worker will retry", "request_id", completed, "err", err)
+		select {
+		case s.wake <- completed:
+		default:
 		}
 	}
 	return nil
 }
 
 func (t *rtx) allSigned() bool {
-	for _, sg := range t.r.Signers {
-		if sg.State != client.SignerSigned {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(t.r.Signers, func(sg storage.Signer) bool { return sg.State != client.SignerSigned })
 }
 
 func returnWith(raw, requestID, outcome string) string {

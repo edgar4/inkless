@@ -124,3 +124,21 @@ func TestTheme(t *testing.T) {
 		t.Errorf("branded page mentions Inkless: %s", branded)
 	}
 }
+
+func TestAssetRevalidates(t *testing.T) {
+	get := func(etag string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/c/signature.js", http.NoBody)
+		r.Header.Set("If-None-Match", etag)
+		w := httptest.NewRecorder()
+		asset(w, r, "text/javascript; charset=utf-8", []byte(signatureJS))
+		return w
+	}
+	first := get("")
+	etag := first.Header().Get("ETag")
+	if first.Code != http.StatusOK || etag == "" || first.Body.Len() == 0 {
+		t.Fatalf("first: %d %q", first.Code, etag)
+	}
+	if again := get(etag); again.Code != http.StatusNotModified || again.Body.Len() != 0 {
+		t.Fatalf("revalidation: %d with %d bytes", again.Code, again.Body.Len())
+	}
+}

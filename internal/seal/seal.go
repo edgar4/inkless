@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,7 +28,8 @@ const Reason = "Inkless sealed this PDF so you can check for changes. See eviden
 
 // Options configures Seal.
 type Options struct {
-	// Signer holds the private key of Chain[0]; it signs once per seal.
+	// Signer holds the private key of Chain[0]. It signs once per seal, and
+	// again if the timestamp token outgrows the space reserved for it.
 	Signer crypto.Signer
 	// Chain is the seal certificate followed by its intermediates.
 	Chain []*x509.Certificate
@@ -61,15 +63,22 @@ func Check(ctx context.Context, original []byte, fields ...Field) (err error) {
 			err = errors.New("seal: unsupported PDF structure")
 		}
 	}()
-	k, c, err := throwaway()
+	k, err := throwaway()
 	if err != nil {
 		return err
 	}
-	_, err = apply(ctx, original, &Options{Signer: k, Chain: []*x509.Certificate{c}, At: time.Now(), Summary: []string{"check"}, Fields: fields})
+	_, err = apply(ctx, original, &Options{Signer: k.key, Chain: []*x509.Certificate{k.cert}, At: time.Now(), Summary: []string{"check"}, Fields: fields})
 	return err
 }
 
+// byteRangePlaceholder is the text pdfsign later replaces with the real byte
+// range, wherever it first occurs in the output.
+const byteRangePlaceholder = "/ByteRange[0 ********** ********** **********]"
+
 func apply(ctx context.Context, original []byte, o *Options) ([]byte, error) {
+	if bytes.Contains(original, []byte(byteRangePlaceholder)) {
+		return nil, errors.New("seal: the document contains the signature placeholder")
+	}
 	reason := Reason
 	if o.Locale == "pt-PT" {
 		reason = "A Inkless aplicou um selo a este PDF para poder verificar se houve alterações. Consulte o registo das assinaturas em evidence.zip."
@@ -88,17 +97,16 @@ func apply(ctx context.Context, original []byte, o *Options) ([]byte, error) {
 				Date:   o.At,
 			},
 		},
-		Signer:            placeholderSigner{o.Signer},
+		Signer:            o.Signer,
 		DigestAlgorithm:   crypto.SHA256,
 		Certificate:       o.Chain[0],
 		CertificateChains: [][]*x509.Certificate{o.Chain},
+		TSA:               sign.TSA{URL: o.TSAURL},
+		SubFilter:         sign.SubFilterETSICAdESDetached,
 		Context:           ctx,
 	}
 	summary := summaryPage(o.Summary, o.Drawings)
 	data.PreSignCallback = func(c *sign.SignContext) error {
-		if o.TSAURL != "" {
-			c.SignatureMaxLength += tsaHexBudget
-		}
 		if fieldErr := placeFields(c, o.Fields); fieldErr != nil {
 			return fieldErr
 		}
@@ -110,40 +118,41 @@ func apply(ctx context.Context, original []byte, o *Options) ([]byte, error) {
 	var out bytes.Buffer
 	//nolint:staticcheck // The builder API that replaces it has no pre-sign hook for the summary page and the larger signature slot (ADR 0001).
 	if err = sign.SignWithData(bytes.NewReader(original), &out, rdr, int64(len(original)), data); err != nil {
-		return nil, fmt.Errorf("seal: sign pdf: %w", err)
+		// pdfsign quotes the TSA URL, which may hold a password, and the body
+		// of a failed timestamp response. Keep the status, drop both.
+		msg := err.Error()
+		if o.TSAURL != "" {
+			msg = strings.ReplaceAll(msg, o.TSAURL, "the timestamp authority")
+		}
+		if head, _, found := strings.Cut(msg, "): "); found && strings.Contains(head, "non success response (") {
+			msg = head + ")"
+		}
+		return nil, fmt.Errorf("seal: sign pdf: %s", msg[:min(len(msg), 300)])
 	}
-	return cades(ctx, out.Bytes(), o)
+	return out.Bytes(), nil
 }
 
-var (
-	twOnce sync.Once
-	twKey  crypto.Signer
-	twCert *x509.Certificate
-	twErr  error
-)
-
-func throwaway() (crypto.Signer, *x509.Certificate, error) {
-	twOnce.Do(func() {
-		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			twErr = fmt.Errorf("seal: generate check key: %w", err)
-			return
-		}
-		tmpl := &x509.Certificate{
-			SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "check"},
-			NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(10, 0, 0),
-		}
-		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, k.Public(), k)
-		if err != nil {
-			twErr = fmt.Errorf("seal: create check certificate: %w", err)
-			return
-		}
-		cert, err := x509.ParseCertificate(der)
-		if err != nil {
-			twErr = fmt.Errorf("seal: parse check certificate: %w", err)
-			return
-		}
-		twKey, twCert = k, cert
-	})
-	return twKey, twCert, twErr
+type checkKey struct {
+	key  crypto.Signer
+	cert *x509.Certificate
 }
+
+var throwaway = sync.OnceValues(func() (checkKey, error) {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return checkKey{}, fmt.Errorf("seal: generate check key: %w", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "check"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(10, 0, 0),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, k.Public(), k)
+	if err != nil {
+		return checkKey{}, fmt.Errorf("seal: create check certificate: %w", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return checkKey{}, fmt.Errorf("seal: parse check certificate: %w", err)
+	}
+	return checkKey{k, cert}, nil
+})

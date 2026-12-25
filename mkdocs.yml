@@ -49,7 +49,6 @@ nav:
   - Understand the code:
       - How Inkless works: architecture.md
       - Design decisions:
-          - Browse by topic: decisions.md
           - PDF signing: adr/0001-pdf-signing-and-validation.md
           - PDF standards: adr/0002-pades-level.md
           - Original key choices: adr/0003-key-types.md

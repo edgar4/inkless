@@ -39,7 +39,7 @@ var allowed = map[string][]string{
 	"internal/mail":           {},
 	"internal/tsa":            {},
 	"internal/pack":           {"evidence"},
-	"internal/seal":           {"internal/tsa"},
+	"internal/seal":           {},
 	"internal/pdf":            {"internal/seal"},
 	"internal/signer":         {"evidence", "internal/devpki", "internal/pack", "storage"},
 	"internal/signer/awskms":  {"internal/signer"},
@@ -52,12 +52,11 @@ var allowed = map[string][]string{
 	"internal/fixture": {"evidence", "internal/devpki", "internal/pack", "internal/seal", "internal/tsa"},
 	"internal/testenv": {"blob", "blob/disk", "client", "internal/devpki", "internal/fixture", "internal/mail", "internal/server", "internal/service", "internal/signer", "storage", "storage/mysql", "storage/postgres", "storage/sqlite", "storage/storagetest", "verify"},
 
-	"cmd/inkless":         {"blob", "blob/disk", "blob/s3", "client", "evidence", "internal/ceremony", "internal/mail", "internal/pdf", "internal/server", "internal/service", "internal/signer", "internal/signer/awskms", "internal/signer/transit", "storage", "storage/mysql", "storage/postgres", "storage/sqlite", "verify"},
-	"cmd/inkless-fixture": {"internal/devpki", "internal/fixture"},
-	"examples/client":     {"client"},
-	"examples/curl":       {},
-	"examples/receiver":   {"client"},
-	"examples/e2e":        {"client", "internal/devpki", "internal/fixture", "internal/mail", "internal/service", "internal/signer", "internal/signer/transit", "internal/testenv", "verify"},
+	"cmd/inkless":       {"blob", "blob/disk", "blob/s3", "client", "evidence", "internal/ceremony", "internal/mail", "internal/pdf", "internal/server", "internal/service", "internal/signer", "internal/signer/awskms", "internal/signer/transit", "storage", "storage/mysql", "storage/postgres", "storage/sqlite", "verify"},
+	"examples/client":   {"client"},
+	"examples/curl":     {},
+	"examples/receiver": {"client"},
+	"examples/e2e":      {"client", "internal/devpki", "internal/fixture", "internal/mail", "internal/service", "internal/signer", "internal/signer/transit", "internal/testenv", "verify"},
 }
 
 func TestLayering(t *testing.T) {

@@ -93,8 +93,14 @@ type CreateSigningRequest struct {
 	// is their turn, so the application needs no CreateSession call. It
 	// requires the "email_code" assurance.
 	InviteByEmail bool `json:"invite_by_email,omitempty"`
-	// ConsentVersion selects the consent text; empty selects "v1".
+	// ConsentVersion selects the consent text; empty lets Inkless pick the
+	// one that fits Assurance and SignatureFields.
 	ConsentVersion string `json:"consent_version,omitempty"`
+	// SignatureFields places each signer's drawn signature on the document.
+	// Every signer needs a field, and then has to draw to sign. Leave it nil
+	// to place none; an empty list is rejected. Inkless
+	// returns them in Metadata as "signature_fields".
+	SignatureFields []SignatureField `json:"signature_fields,omitzero"`
 	// Locale is the language of the signing pages and consent text, "en" or
 	// "pt-PT"; empty selects "en".
 	Locale string `json:"locale,omitempty"`

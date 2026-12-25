@@ -21,7 +21,7 @@ func TestDev(t *testing.T) {
 	t.Setenv("INKLESS_DATABASE_URL", "")
 	t.Setenv("INKLESS_BLOB_URL", "")
 	ctx := context.Background()
-	c, err := loadConfig()
+	c, err := loadConfig(true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,9 +73,17 @@ func TestDev(t *testing.T) {
 	if client.Getenv("INKLESS_WEBHOOK_SECRET") == "" || client.Getenv("INKLESS_APP_ID") == "" {
 		t.Fatal("dev.env must hold the webhook secret")
 	}
-	if databaseURL() != c.db {
-		t.Fatalf("apps commands must find the dev database: %s", databaseURL())
+	t.Setenv("INKLESS_DATABASE_URL", "")
+	if db, blobs := storeURLs(); db != c.db || blobs != c.blobs {
+		t.Fatalf("commands must find the dev database and documents: %s %s", db, blobs)
 	}
+	if code := run([]string{"blobs", "gc", "-dry-run"}, &out, &out); code != 0 || !fileExists("inkless.db") {
+		t.Fatalf("blobs gc must use the default database, not the dev one: exit %d", code)
+	}
+	if db, _ := storeURLs(); db != "" {
+		t.Fatalf("with inkless.db here, commands must open it as serve does, not the dev database: %s", db)
+	}
+	t.Setenv("INKLESS_DATABASE_URL", c.db)
 	if err = os.WriteFile(env, []byte("INKLESS_API_KEY=stale\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -84,10 +92,6 @@ func TestDev(t *testing.T) {
 	}
 	if k := must(fileKey(env)); k == "stale" || k == first {
 		t.Fatalf("a stale key must be replaced, got %q", k)
-	}
-	c.key = "awskms:synthetic"
-	if d.prepare(&c) == nil {
-		t.Fatal("dev must refuse production configuration")
 	}
 }
 

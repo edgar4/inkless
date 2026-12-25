@@ -19,9 +19,22 @@ import (
 
 // Run executes the background jobs every interval until ctx ends. Expiry,
 // sealing and webhook delivery run independently, so a slow job does not
-// delay the others.
+// delay the others. A request that just completed is sealed at once, apart
+// from the job that retries failed seals.
 func (s *Service) Run(ctx context.Context, every time.Duration) {
 	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case id := <-s.wake:
+				if err := s.Finalize(ctx, id); err != nil && ctx.Err() == nil {
+					s.log.Error("finalize failed; the worker will retry", "request_id", id, "err", err)
+				}
+			}
+		}
+	})
 	for _, job := range s.jobs() {
 		wg.Go(func() {
 			t := time.NewTicker(every)
@@ -37,13 +50,6 @@ func (s *Service) Run(ctx context.Context, every time.Duration) {
 		})
 	}
 	wg.Wait()
-}
-
-// Tick runs every job once.
-func (s *Service) Tick(ctx context.Context) {
-	for _, job := range s.jobs() {
-		s.runJob(ctx, job.name, job.run)
-	}
 }
 
 type job struct {

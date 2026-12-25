@@ -37,38 +37,30 @@ import (
 
 type config struct {
 	db, blobs, addr, public, key, smtp, tsa string
-	trustProxy, devPublic, webhookPrivate   bool
+	trustProxy, webhookPrivate              bool
+	// dev selects synthetic keys, logged email and the built-in test TSA.
+	dev bool
 }
 
-func loadConfig() (config, error) {
+func loadConfig(dev bool) (config, error) {
 	c := config{
-		db: os.Getenv("INKLESS_DATABASE_URL"), blobs: os.Getenv("INKLESS_BLOB_URL"), addr: os.Getenv("INKLESS_ADDR"), public: os.Getenv("INKLESS_PUBLIC_URL"),
+		dev: dev, db: os.Getenv("INKLESS_DATABASE_URL"), blobs: os.Getenv("INKLESS_BLOB_URL"), addr: os.Getenv("INKLESS_ADDR"), public: os.Getenv("INKLESS_PUBLIC_URL"),
 		key: os.Getenv("INKLESS_SIGNING_KEY"), smtp: os.Getenv("INKLESS_SMTP_URL"), tsa: os.Getenv("INKLESS_TSA_URL"),
 	}
 	if v := os.Getenv("INKLESS_KMS_KEY"); v != "" {
 		return c, fmt.Errorf("INKLESS_KMS_KEY was replaced by INKLESS_SIGNING_KEY=awskms:%s", v)
 	}
-	if v := os.Getenv("INKLESS_TRUST_PROXY"); v != "" {
-		var err error
-		if c.trustProxy, err = strconv.ParseBool(v); err != nil {
-			return c, fmt.Errorf("INKLESS_TRUST_PROXY: %w", err)
-		}
-	}
-	if v := os.Getenv("INKLESS_DEV"); v != "" {
-		var err error
-		if c.devPublic, err = strconv.ParseBool(v); err != nil {
-			return c, fmt.Errorf("INKLESS_DEV: %w", err)
-		}
-	}
-	if v := os.Getenv("INKLESS_WEBHOOK_PRIVATE"); v != "" {
-		var err error
-		if c.webhookPrivate, err = strconv.ParseBool(v); err != nil {
-			return c, fmt.Errorf("INKLESS_WEBHOOK_PRIVATE: %w", err)
+	for name, dst := range map[string]*bool{"INKLESS_TRUST_PROXY": &c.trustProxy, "INKLESS_WEBHOOK_PRIVATE": &c.webhookPrivate} {
+		if v := os.Getenv(name); v != "" {
+			var err error
+			if *dst, err = strconv.ParseBool(v); err != nil {
+				return c, fmt.Errorf("%s: %w", name, err)
+			}
 		}
 	}
 	if c.addr == "" {
 		c.addr = ":8080"
-		if c.key == "" && (c.public == "" || isLocalURL(c.public)) {
+		if dev {
 			c.addr = "127.0.0.1:8080"
 		}
 	}
@@ -76,46 +68,38 @@ func loadConfig() (config, error) {
 	if err != nil {
 		return c, fmt.Errorf("INKLESS_ADDR: %w", err)
 	}
-	loopback := host == "localhost" || net.ParseIP(host).IsLoopback()
-	if c.public == "" {
-		if host == "" || host == "0.0.0.0" || host == "::" {
-			host = "localhost"
-		}
-		c.public = "http://" + net.JoinHostPort(host, port)
-	}
 	c.public = strings.TrimRight(c.public, "/")
-	u, err := url.Parse(c.public)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return c, errors.New("INKLESS_PUBLIC_URL must be an absolute http(s) URL")
-	}
-	if c.dev() && !loopback && !c.devPublic {
-		return c, fmt.Errorf("development mode (no INKLESS_SIGNING_KEY) listens only on loopback; INKLESS_ADDR %s needs INKLESS_DEV=true", c.addr)
-	}
-	if !c.dev() {
-		var missing []string
-		for name, v := range map[string]string{"INKLESS_SIGNING_KEY": c.key, "INKLESS_SMTP_URL": c.smtp, "INKLESS_TSA_URL": c.tsa} {
-			if v == "" {
-				missing = append(missing, name)
+	if dev {
+		if c.public == "" {
+			if host == "" || host == "0.0.0.0" || host == "::" {
+				host = "localhost"
 			}
+			c.public = "http://" + net.JoinHostPort(host, port)
 		}
+		if u, perr := url.Parse(c.public); perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return c, errors.New("INKLESS_PUBLIC_URL must be an absolute http(s) URL")
+		}
+		if c.key != "" || !isLocalURL(c.public) {
+			return c, errors.New("inkless dev is for development only: unset INKLESS_SIGNING_KEY and use a local INKLESS_PUBLIC_URL, or run inkless serve")
+		}
+		return c, nil
+	}
+	var missing []string
+	for name, v := range map[string]string{"INKLESS_PUBLIC_URL": c.public, "INKLESS_SIGNING_KEY": c.key, "INKLESS_SMTP_URL": c.smtp, "INKLESS_TSA_URL": c.tsa} {
+		if v == "" {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
 		sort.Strings(missing)
-		if len(missing) > 0 {
-			return c, fmt.Errorf("a non-local INKLESS_PUBLIC_URL needs %s", strings.Join(missing, ", "))
-		}
-		if u.Scheme != "https" {
-			return c, errors.New("a non-local INKLESS_PUBLIC_URL must use https")
-		}
-		if tu, perr := url.Parse(c.tsa); perr != nil || tu.Scheme != "https" || tu.Host == "" {
-			return c, errors.New("a non-local INKLESS_TSA_URL must be an https URL")
+		return c, fmt.Errorf("serve needs %s; for local development run inkless dev", strings.Join(missing, ", "))
+	}
+	for name, v := range map[string]string{"INKLESS_PUBLIC_URL": c.public, "INKLESS_TSA_URL": c.tsa} {
+		if u, perr := url.Parse(v); perr != nil || u.Scheme != "https" || u.Host == "" {
+			return c, fmt.Errorf("%s must be an https URL", name)
 		}
 	}
 	return c, nil
-}
-
-// dev reports whether development keys may be used: no signing key and a
-// public URL only this machine can reach.
-func (c *config) dev() bool {
-	return c.key == "" && isLocalURL(c.public)
 }
 
 func isLocalURL(raw string) bool {
@@ -131,9 +115,8 @@ func runServe(stderr io.Writer, dev *devMode) (err error) {
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
 	if dev != nil {
 		log = slog.New(slog.NewTextHandler(stderr, nil))
-		_ = os.Setenv("INKLESS_DEV", "true")
 	}
-	c, err := loadConfig()
+	c, err := loadConfig(dev != nil)
 	if err != nil {
 		return err
 	}
@@ -184,7 +167,7 @@ func runServe(stderr io.Writer, dev *devMode) (err error) {
 		shutdown <- srv.Shutdown(sctx)
 	}()
 	mode := "production"
-	if c.dev() {
+	if c.dev {
 		mode = "development (synthetic keys; not for real documents)"
 	}
 	log.Info("listening", "addr", c.addr, "public_url", c.public, "mode", mode)
@@ -206,7 +189,7 @@ func build(ctx context.Context, c *config, st storage.Store, log *slog.Logger) (
 		return nil, opts, fmt.Errorf("INKLESS_BLOB_URL: %w", err)
 	}
 	var keys *signer.Keys
-	if c.dev() {
+	if c.dev {
 		keys, err = signer.Dev(ctx, st)
 	} else {
 		var k crypto.Signer
@@ -228,7 +211,7 @@ func build(ctx context.Context, c *config, st storage.Store, log *slog.Logger) (
 		if perr != nil {
 			return nil, opts, fmt.Errorf("INKLESS_SMTP_URL: %w", perr)
 		}
-		relay.AllowPlaintext = c.dev()
+		relay.AllowPlaintext = c.dev
 		mailer = relay
 	}
 	if c.tsa == "" {
@@ -240,16 +223,19 @@ func build(ctx context.Context, c *config, st storage.Store, log *slog.Logger) (
 	}
 	return service.New(st, service.Config{
 		BaseURL: c.public, Blobs: blobs, Secret: secret, Keys: keys, Logger: log, TSAURL: c.tsa, Mailer: mailer,
-		Development: c.dev(), WebhookPrivate: c.webhookPrivate,
+		Development: c.dev, WebhookPrivate: c.webhookPrivate,
 	}), opts, nil
 }
 
-func openStore(ctx context.Context) (storage.Store, error) {
-	return openStoreAt(ctx, os.Getenv("INKLESS_DATABASE_URL"))
-}
-
-func openStoreAt(ctx context.Context, dbURL string) (storage.Store, error) {
-	st, err := storage.Open(ctx, dbURL)
+// openStore opens the database at INKLESS_DATABASE_URL. With devToo it may
+// be the one inkless dev created instead; commands that publish keys or
+// delete files never guess.
+func openStore(ctx context.Context, devToo bool) (storage.Store, error) {
+	db := os.Getenv("INKLESS_DATABASE_URL")
+	if devToo {
+		db, _ = storeURLs()
+	}
+	st, err := storage.Open(ctx, db)
 	if err != nil {
 		return nil, fmt.Errorf("open store: %w", err)
 	}
@@ -282,15 +268,19 @@ func runHealthcheck() error {
 	return nil
 }
 
-// databaseURL lets commands find the database inkless dev created.
-func databaseURL() string {
-	if v := os.Getenv("INKLESS_DATABASE_URL"); v != "" {
-		return v
+// storeURLs returns the database and document store URLs from the
+// environment, or the ones inkless dev created in this directory. With an
+// inkless.db here too, it leaves the default in place, which is what serve
+// opens.
+func storeURLs() (db, blobs string) {
+	db, blobs = os.Getenv("INKLESS_DATABASE_URL"), os.Getenv("INKLESS_BLOB_URL")
+	if dev := filepath.Join(devDir, "dev.db"); db == "" && fileExists(dev) && !fileExists("inkless.db") {
+		db = "sqlite:" + dev
+		if blobs == "" {
+			blobs = "file:" + filepath.Join(devDir, "blobs")
+		}
 	}
-	if dev := filepath.Join(devDir, "dev.db"); fileExists(dev) {
-		return "sqlite:" + dev
-	}
-	return ""
+	return db, blobs
 }
 
 func fileExists(p string) bool {

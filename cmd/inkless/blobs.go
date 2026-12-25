@@ -27,7 +27,7 @@ func runBlobs(sub string, args []string, stdout, stderr io.Writer) (err error) {
 		return usageError("-older-than must be at least 1h")
 	}
 	ctx := context.Background()
-	st, err := openStore(ctx)
+	st, err := openStore(ctx, false)
 	if err != nil {
 		return err
 	}

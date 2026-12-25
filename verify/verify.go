@@ -81,9 +81,6 @@ type Options struct {
 	SealRoots *x509.CertPool
 	// TSARoots are the trust anchors for timestamp authority certificates.
 	TSARoots *x509.CertPool
-	// Limits bounds package extraction; the zero value selects
-	// evidence.DefaultLimits.
-	Limits evidence.Limits
 }
 
 // Get returns the check with the given name, or the zero Check if there is
@@ -120,11 +117,7 @@ func check(name string, s Status, format string, a ...any) Check {
 // Package verifies an evidence.zip. It never panics on malformed input; an
 // unreadable package yields a Failed package check and Indeterminate rest.
 func Package(zipData []byte, opts Options) *Report { //nolint:gocritic // hugeParam: exported signature is public API and used by other packages
-	limits := opts.Limits
-	if limits.MaxFiles == 0 {
-		limits = evidence.DefaultLimits
-	}
-	files, err := evidence.ReadZip(zipData, limits)
+	files, err := evidence.ReadZip(zipData, evidence.DefaultLimits)
 	if err != nil {
 		why := "Inkless could not read the evidence package."
 		return newReport("package",

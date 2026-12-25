@@ -19,10 +19,10 @@ import (
 	"github.com/edgar4/inkless/storage"
 )
 
-// CreateDocument checks body against expectedSHA256 and stores an immutable
-// PDF: parts merged in order, or body itself when parts is nil.
+// CreateDocument checks body against expectedSHA256, if given, and stores an
+// immutable PDF: parts merged in order, or body itself when parts is nil.
 func (s *Service) CreateDocument(ctx context.Context, app string, body []byte, parts [][]byte, expectedSHA256 string) (*client.Document, error) {
-	if exp := strings.ToLower(strings.TrimSpace(expectedSHA256)); exp != evidence.SHA256Hex(body) {
+	if exp := strings.ToLower(strings.TrimSpace(expectedSHA256)); exp != "" && exp != evidence.SHA256Hex(body) {
 		if _, err := hex.DecodeString(exp); err != nil || len(exp) != 64 {
 			return nil, errf(400, "invalid_request", "X-Expected-SHA256 must be 64 hex characters")
 		}
@@ -55,7 +55,7 @@ func (s *Service) CreateDocument(ctx context.Context, app string, body []byte, p
 	if _, err := s.putBlob(ctx, b); err != nil {
 		return nil, err
 	}
-	if err := s.tx(ctx, func(x storage.Tx) error { return x.InsertDocument(ctx, d, nil) }); err != nil {
+	if err := s.tx(ctx, func(x storage.Tx) error { return x.InsertDocument(ctx, d) }); err != nil {
 		return nil, err
 	}
 	return &client.Document{ID: d.ID, SHA256: d.SHA256, Size: d.Size, Pages: d.Pages}, nil
@@ -83,11 +83,18 @@ func (s *Service) CreateRequest(ctx context.Context, app string, in *client.Crea
 	if in.Assurance != AssuranceCode && in.Assurance != client.AssuranceAppSession {
 		return nil, bad("unknown assurance")
 	}
-	if (in.Assurance == client.AssuranceAppSession) != (in.ConsentVersion == "v3" || in.ConsentVersion == "v4") {
-		return nil, bad("app_session requires consent v3 or v4")
+	fields := len(in.SignatureFields) > 0
+	if in.SignatureFields != nil && !fields {
+		return nil, bad("signature_fields needs at least one field; leave it out to place none")
 	}
 	if in.ConsentVersion == "" {
-		in.ConsentVersion = CurrentConsent
+		in.ConsentVersion = defaultConsent(in.Assurance == client.AssuranceAppSession, fields)
+	}
+	if (in.Assurance == client.AssuranceAppSession) != (in.ConsentVersion == "v3" || in.ConsentVersion == "v4") {
+		return nil, bad("consent v3 and v4 are for app_session, v1 and v2 for email_code")
+	}
+	if fields && !fieldConsent(in.ConsentVersion) {
+		return nil, bad("signature_fields need consent v2 or v4")
 	}
 	if in.Locale == "" {
 		in.Locale = "en"
@@ -104,8 +111,20 @@ func (s *Service) CreateRequest(ctx context.Context, app string, in *client.Crea
 	if len(in.Metadata) == 0 {
 		in.Metadata = json.RawMessage("{}")
 	}
-	var meta map[string]any
-	if len(in.Metadata) > 8192 || json.Unmarshal(in.Metadata, &meta) != nil || meta == nil {
+	var meta map[string]json.RawMessage
+	if json.Unmarshal(in.Metadata, &meta) != nil || meta == nil {
+		return nil, bad("metadata must be a JSON object of at most 8 KiB")
+	}
+	if fields {
+		var err error
+		if meta["signature_fields"], err = json.Marshal(in.SignatureFields); err == nil {
+			in.Metadata, err = json.Marshal(meta)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("encode signature fields: %w", err)
+		}
+	}
+	if len(in.Metadata) > 8192 {
 		return nil, bad("metadata must be a JSON object of at most 8 KiB")
 	}
 	if len(in.Signers) == 0 || len(in.Signers) > MaxSigners {
@@ -157,11 +176,7 @@ func (s *Service) Issue(ctx context.Context, app, id string) (*client.SigningReq
 			return errExpired
 		}
 		t.r.State, t.r.IssuedAt = client.StateIssued, &t.now
-		d, err := t.x.Document(t.ctx, t.r.DocumentID)
-		if err != nil {
-			return err
-		}
-		issued := map[string]any{"document_sha256": d.SHA256, "consent_version": t.r.ConsentVersion}
+		issued := map[string]any{"document_sha256": t.r.DocumentSHA256, "consent_version": t.r.ConsentVersion}
 		fields, err := signatureFields(t.r.ConsentVersion, t.r.Metadata)
 		if err != nil {
 			return err
@@ -275,9 +290,9 @@ func (s *Service) Artifact(ctx context.Context, app, id, name string) ([]byte, e
 		return nil, err
 	}
 	if name == "evidence.zip" {
-		return s.getBlob(ctx, a.EvidenceSHA256, a.Evidence)
+		return s.getBlob(ctx, a.EvidenceSHA256)
 	}
-	return s.getBlob(ctx, a.FinalPDFSHA256, a.FinalPDF)
+	return s.getBlob(ctx, a.FinalPDFSHA256)
 }
 
 // request reads a request, scoped to app unless app is empty.
@@ -294,25 +309,18 @@ func loadView(ctx context.Context, x storage.Tx, app, id string) (*client.Signin
 	if err != nil {
 		return nil, err
 	}
-	d, err := x.Document(ctx, r.DocumentID)
-	if err != nil {
-		return nil, err
-	}
-	ready, err := x.HasArtifacts(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	return view(r, d, ready), nil
+	return view(r), nil
 }
 
-func view(r *storage.Request, d *storage.Document, artifacts bool) *client.SigningRequest {
+func view(r *storage.Request) *client.SigningRequest {
 	v := &client.SigningRequest{
 		ID: r.ID, State: r.State, Sequence: r.Sequence, ExternalRef: r.ExternalRef, Metadata: r.Metadata,
 		Routing: r.Routing, Assurance: r.Assurance, ConsentVersion: r.ConsentVersion, Locale: r.Locale, InviteByEmail: r.Invite, ExpiresAt: r.ExpiresAt,
-		Document: client.Document{ID: d.ID, SHA256: d.SHA256, Size: d.Size, Pages: d.Pages}, RevokeReason: r.RevokeReason,
-		ArtifactsReady: artifacts, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, IssuedAt: r.IssuedAt, EndedAt: r.EndedAt,
+		Document:     client.Document{ID: r.DocumentID, SHA256: r.DocumentSHA256, Size: r.DocumentSize, Pages: r.DocumentPages},
+		RevokeReason: r.RevokeReason, ArtifactsReady: r.Sealed, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, IssuedAt: r.IssuedAt, EndedAt: r.EndedAt,
 	}
-	for _, sg := range r.Signers {
+	for i := range r.Signers {
+		sg := &r.Signers[i]
 		v.Signers = append(v.Signers, client.Signer{
 			Ref: sg.Ref, Name: sg.Name, Email: sg.Email, Order: sg.Order, State: sg.State,
 			SignedAt: sg.SignedAt, DeclinedAt: sg.DeclinedAt, DeclineReason: sg.DeclineReason, InvitedAt: sg.InvitedAt,
@@ -366,14 +374,7 @@ func (t *rtx) open() bool {
 	return t.r.State == client.StateIssued || t.r.State == client.StatePartiallySigned
 }
 
-func (t *rtx) signer(ref string) *storage.Signer {
-	for i := range t.r.Signers {
-		if t.r.Signers[i].Ref == ref {
-			return &t.r.Signers[i]
-		}
-	}
-	return nil
-}
+func (t *rtx) signer(ref string) *storage.Signer { return signerOf(t.r, ref, t.now) }
 
 func (t *rtx) event(typ, signer string, data any) error {
 	var raw json.RawMessage
@@ -472,15 +473,11 @@ func (t *rtx) finish() error {
 	if t.app.WebhookURL == "" {
 		return nil
 	}
-	d, err := t.x.Document(ctx, r.DocumentID)
-	if err != nil {
-		return err
-	}
 	ds := make([]storage.Delivery, len(stored))
 	for i, e := range stored {
 		snap := &t.snaps[i]
-		snap.Sequence, snap.UpdatedAt = e.Seq, t.now
-		payload, err := json.Marshal(client.Event{ID: e.ID, Type: e.Type, CreatedAt: e.At, RequestID: r.ID, ExternalRef: r.ExternalRef, Sequence: e.Seq, Request: *view(snap, d, e.Type == client.EventRequestCompleted)})
+		snap.Sequence, snap.UpdatedAt, snap.Sealed = e.Seq, t.now, e.Type == client.EventRequestCompleted
+		payload, err := json.Marshal(client.Event{ID: e.ID, Type: e.Type, CreatedAt: e.At, RequestID: r.ID, ExternalRef: r.ExternalRef, Sequence: e.Seq, Request: *view(snap)})
 		if err != nil {
 			return fmt.Errorf("encode webhook payload: %w", err)
 		}

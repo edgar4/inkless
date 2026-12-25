@@ -21,7 +21,7 @@ func FromEnv() *Client {
 	if base == "" {
 		base = DefaultBaseURL
 	}
-	return New(strings.TrimRight(base, "/"), Getenv("INKLESS_API_KEY"))
+	return New(base, Getenv("INKLESS_API_KEY"))
 }
 
 // Getenv returns the environment variable name or, when it is unset, its

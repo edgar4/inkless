@@ -7,10 +7,8 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"embed"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/url"
 	"strings"
 
@@ -20,9 +18,6 @@ import (
 	"github.com/edgar4/inkless/storage"
 	"github.com/edgar4/inkless/storage/sqlstore"
 )
-
-//go:embed migrations/*.sql
-var migrations embed.FS
 
 func init() { storage.Register("sqlite", Open) }
 
@@ -39,9 +34,7 @@ func Open(ctx context.Context, u string) (storage.Store, error) {
 		return nil, fmt.Errorf("sqlite: open: %w", err)
 	}
 	db.SetMaxOpenConns(1)
-	m, _ := fs.Sub(migrations, "migrations")
 	s, err := sqlstore.New(ctx, db, sqlstore.Dialect{
-		Migrations:   m,
 		InsertIgnore: sqlstore.IgnoreSuffix,
 		Conflict: func(err error) bool {
 			var e *sqlite.Error
