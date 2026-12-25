@@ -38,7 +38,8 @@ AWS KMS and S3 use the AWS SDK's usual credentials and region settings. You can 
 
 - `inkless apps` manages app registrations, keys and webhook secrets. Use `create`, `list`, `update`, `rotate-key` or `rotate-secret`. When `INKLESS_DATABASE_URL` is unset and `.inkless/dev.db` exists, it uses the `inkless dev` database, and a command without an app ID uses the dev app.
 - `inkless keys publish` and `inkless keys trust` use the same database. Like the app commands, they need no access to the document store.
-- `inkless blobs gc` and `inkless doctor` use the same database and `INKLESS_BLOB_URL`. Next to `inkless dev`, they use its documents in `.inkless/blobs`. `blobs gc` uses the `inkless dev` database only when neither variable is set, so it never checks one server's files against another's database.
+- `inkless doctor` uses the same database and `INKLESS_BLOB_URL`, or the documents `inkless dev` keeps in `.inkless/blobs`.
+- `inkless blobs gc` deletes files, so it never guesses: it uses `INKLESS_DATABASE_URL` and `INKLESS_BLOB_URL` or their defaults, like `serve`. To clean up after `inkless dev`, set both.
 - [`inkless api`](integration.md#cli) calls a running server using `INKLESS_API_KEY` and `INKLESS_API_URL`. Unset values come from `.inkless/dev.env`, and the address defaults to `http://127.0.0.1:8080`.
 
 Inkless creates its secret for hashing email codes on first start. Keep it with the rest of the database when you move or restore a server.
@@ -155,7 +156,7 @@ A database row alone can't restore a PDF. Back up the database and file store to
 
 With S3 or a managed database, use their own backups instead, taken at the same time. `./backup.sh` refuses to run when `INKLESS_DATABASE_URL` points to a PostgreSQL or MySQL server outside the templates, because its archive would lack the database. On disk, use an encrypted volume. On S3, block public access and use bucket encryption with a KMS key (SSE-KMS). Choose versioning or replication to match your retention policy. If your data must stay in the EU, keep the bucket and database in the same EU region.
 
-Inkless no longer reads PDFs that a v0.1.0 release candidate saved inside the database. Every later version keeps them in the document store.
+Inkless no longer reads PDFs that a v0.1.0 release candidate saved inside the database. They stay there, in `documents.content`, `artifacts.final_pdf` and `artifacts.evidence`. Every later version keeps PDFs in the document store.
 
 ### Clean up unused files
 

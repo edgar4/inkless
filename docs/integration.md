@@ -234,11 +234,11 @@ Upgrade to v0.5.0 and start it once before installing this release. Its database
 
 - `inkless serve` always needs the production settings. For development, run `inkless dev`, also in Docker (`docker run ... dev`). `INKLESS_DEV` is gone: `inkless dev` listens where `INKLESS_ADDR` says.
 - The first `keys publish -chain` also sets the seal roots when the chain ends in its root certificate. Pass `-seal-ca` only for other roots.
-- `keys publish`, `keys trust`, `blobs gc` and `doctor` find the `inkless dev` database when you run them next to it, as `apps` does.
+- `keys publish` and `keys trust` find the `inkless dev` database when you run them next to it, as `apps` and `doctor` do.
 - An AWS KMS key that isn't `ECC_NIST_P256` is refused when Inkless opens it. Evidence already required P-256.
 - Each signer's counts of opened links, emailed codes and wrong codes start again from zero at the upgrade, which also ends a lockout early.
-- Inkless no longer reads PDFs that a v0.1.0 release candidate saved inside the database. Files uploaded with v0.1.0 or later are in the document store and are unaffected.
-- The [deployment templates](production.md#7-run) pass every setting in `.env` to the container, including `INKLESS_DATABASE_URL`, and mount `./secrets` for a key file.
+- Inkless no longer reads PDFs that a v0.1.0 release candidate saved inside the database. They stay in the database. Files uploaded with v0.1.0 or later are in the document store and are unaffected.
+- The [deployment templates](production.md#7-run) pass `INKLESS_DATABASE_URL` and `INKLESS_WEBHOOK_PRIVATE` to the container, and mount `./secrets` for a key file. `./backup.sh` refuses to run with a database server outside the templates.
 
 #### Changes for app developers
 

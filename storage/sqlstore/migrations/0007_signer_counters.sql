@@ -5,6 +5,3 @@ ALTER TABLE signers ADD COLUMN sends INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE signers ADD COLUMN fails INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE signers ADD COLUMN counted_at BIGINT;
 DELETE FROM settings WHERE name LIKE 'signer-limits/%';
-ALTER TABLE documents DROP COLUMN content;
-ALTER TABLE artifacts DROP COLUMN final_pdf;
-ALTER TABLE artifacts DROP COLUMN evidence;

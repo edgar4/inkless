@@ -32,6 +32,8 @@ func TestConfig(t *testing.T) {
 		{dev: true, env: map[string]string{"INKLESS_ADDR": ":8080"}, public: "http://localhost:8080", addr: ":8080"},
 		{dev: true, env: map[string]string{"INKLESS_ADDR": "localhost:9000"}, public: "http://localhost:9000"},
 		{dev: true, env: map[string]string{"INKLESS_PUBLIC_URL": "https://sign.example.com"}, errContain: "development only"},
+		{dev: true, env: map[string]string{"INKLESS_PUBLIC_URL": "ftp://localhost:8080"}, errContain: "http(s)"},
+		{dev: true, env: map[string]string{"INKLESS_PUBLIC_URL": "//localhost:8080"}, errContain: "http(s)"},
 		{dev: true, env: map[string]string{"INKLESS_SIGNING_KEY": "file:k"}, errContain: "development only"},
 		{dev: true, env: map[string]string{"INKLESS_WEBHOOK_PRIVATE": "maybe"}, errContain: "INKLESS_WEBHOOK_PRIVATE"},
 		{dev: true, env: map[string]string{"INKLESS_TRUST_PROXY": "maybe"}, errContain: "INKLESS_TRUST_PROXY"},

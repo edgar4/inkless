@@ -76,6 +76,9 @@ func loadConfig(dev bool) (config, error) {
 			}
 			c.public = "http://" + net.JoinHostPort(host, port)
 		}
+		if u, perr := url.Parse(c.public); perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return c, errors.New("INKLESS_PUBLIC_URL must be an absolute http(s) URL")
+		}
 		if c.key != "" || !isLocalURL(c.public) {
 			return c, errors.New("inkless dev is for development only: unset INKLESS_SIGNING_KEY and use a local INKLESS_PUBLIC_URL, or run inkless serve")
 		}

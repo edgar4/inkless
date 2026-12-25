@@ -97,9 +97,10 @@ type CreateSigningRequest struct {
 	// one that fits Assurance and SignatureFields.
 	ConsentVersion string `json:"consent_version,omitempty"`
 	// SignatureFields places each signer's drawn signature on the document.
-	// Every signer needs a field, and then has to draw to sign. Inkless
+	// Every signer needs a field, and then has to draw to sign. Leave it nil
+	// to place none; an empty list is rejected. Inkless
 	// returns them in Metadata as "signature_fields".
-	SignatureFields []SignatureField `json:"signature_fields,omitempty"`
+	SignatureFields []SignatureField `json:"signature_fields,omitzero"`
 	// Locale is the language of the signing pages and consent text, "en" or
 	// "pt-PT"; empty selects "en".
 	Locale string `json:"locale,omitempty"`
