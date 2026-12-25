@@ -230,7 +230,7 @@ Check your current version before upgrading. The notes below cover changes in be
 
 ### Next release
 
-Upgrade to v0.5.0 and start it once before installing this release. Its database updates start from the v0.5.0 layout, and an older database refuses to start.
+Upgrade to v0.5.0 and start it once before installing this release. Its database updates start from the v0.5.0 layout, and an older database refuses to start. With several servers on one database, stop the old ones before starting this release: the two versions count a signer's attempts separately.
 
 #### Changes for operators
 
