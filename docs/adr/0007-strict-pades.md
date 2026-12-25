@@ -8,7 +8,7 @@ The PDF library first put `signing-time` in the signature and fixed the signatur
 
 1. pdfsign reserves space for the signature and timestamp. It adds the summary, signature field, DocMDP permissions and cross-reference table in one update.
 2. With `SubFilterETSICAdESDetached`, it writes `/SubFilter /ETSI.CAdES.detached` and the claimed time in `/M`.
-3. It signs every byte outside `/Contents`, once, with the configured key. The signed CMS attributes are content-type, message-digest and ESS signing-certificate-v2.
+3. It signs every byte outside `/Contents` with the configured key: once, or again with more room if the timestamp token is larger than the space it reserved. The signed CMS attributes are content-type, message-digest and ESS signing-certificate-v2.
 4. It obtains an RFC 3161 token for the signature value from the configured authority and adds it as the unsigned `signature-time-stamp` attribute.
 
 Production seals with ECDSA [P-256](0008-one-kms-key.md) and SHA-256.

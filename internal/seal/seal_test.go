@@ -184,7 +184,7 @@ func TestTimestampPasswordStaysOutOfErrors(t *testing.T) {
 	var user, password string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, password, _ = r.BasicAuth()
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		http.Error(w, strings.Repeat("unavailable ", 1000), http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
 	try := func() error {
@@ -194,8 +194,8 @@ func TestTimestampPasswordStaysOutOfErrors(t *testing.T) {
 		})
 		return sealErr
 	}
-	if err = try(); err == nil || user != "tsa-user" || password != "tsa-secret" {
-		t.Fatalf("the authority got %q %q, err = %v", user, password, err)
+	if err = try(); err == nil || user != "tsa-user" || password != "tsa-secret" || len(err.Error()) > 400 {
+		t.Fatalf("the authority got %q %q, err = %.500v", user, password, err)
 	}
 	srv.Close()
 	if err = try(); err == nil || strings.Contains(err.Error(), "tsa-secret") {

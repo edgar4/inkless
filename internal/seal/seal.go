@@ -28,7 +28,8 @@ const Reason = "Inkless sealed this PDF so you can check for changes. See eviden
 
 // Options configures Seal.
 type Options struct {
-	// Signer holds the private key of Chain[0]; it signs once per seal.
+	// Signer holds the private key of Chain[0]. It signs once per seal, and
+	// again if the timestamp token outgrows the space reserved for it.
 	Signer crypto.Signer
 	// Chain is the seal certificate followed by its intermediates.
 	Chain []*x509.Certificate
@@ -133,7 +134,9 @@ func apply(ctx context.Context, original []byte, o *Options) ([]byte, error) {
 	var out bytes.Buffer
 	//nolint:staticcheck // The builder API that replaces it has no pre-sign hook for the summary page and the larger signature slot (ADR 0001).
 	if err = sign.SignWithData(bytes.NewReader(original), &out, rdr, int64(len(original)), data); err != nil {
-		return nil, fmt.Errorf("seal: sign pdf: %w", err)
+		// pdfsign quotes a failed timestamp response in full, up to 64 KiB.
+		msg := err.Error()
+		return nil, fmt.Errorf("seal: sign pdf: %s", msg[:min(len(msg), 300)])
 	}
 	return out.Bytes(), nil
 }
