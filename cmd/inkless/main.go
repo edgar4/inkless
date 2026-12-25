@@ -57,7 +57,8 @@ Configuration is read from the environment; see docs/operations.md. serve
 needs the production settings; without them, run dev. apps, keys
 publish|trust, blobs gc and doctor use INKLESS_DATABASE_URL and
 INKLESS_BLOB_URL, or what dev created in .inkless/ when those are unset
-(otherwise sqlite:inkless.db).
+(otherwise sqlite:inkless.db). blobs gc uses what dev created only when
+both are unset.
 api calls a running server at INKLESS_API_URL (default http://127.0.0.1:8080)
 with INKLESS_API_KEY and prints JSON.
 

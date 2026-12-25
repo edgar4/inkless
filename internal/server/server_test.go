@@ -882,6 +882,14 @@ func testPlacedSignatures(t *testing.T) {
 	}}
 	a := client.SignatureField{Signer: "a", Page: 1, X: 1000, Y: 2000, Width: 2400, Height: 700}
 	b := client.SignatureField{Signer: "b", Page: 2, X: 4000, Y: 7000, Width: 2400, Height: 700}
+	empty, _ := http.NewRequest(http.MethodPost, env.URL+"/v1/signing-requests", strings.NewReader(
+		`{"document_id":"`+doc.ID+`","signers":[{"ref":"a","name":"First","email":"first@example.test"}],"signature_fields":[]}`))
+	empty.Header.Set("Authorization", "Bearer "+c.APIKey)
+	empty.Header.Set("Content-Type", "application/json")
+	empty.Header.Set("Idempotency-Key", client.IdempotencyKey())
+	if code, _, body := send(t, empty); code != http.StatusUnprocessableEntity {
+		t.Fatalf("empty signature_fields: %d %s", code, body)
+	}
 	for _, bad := range []client.SignatureField{
 		{Signer: "c", Page: 2, Width: 2400, Height: 700},
 		{Signer: "b", Page: 3, Width: 2400, Height: 700},

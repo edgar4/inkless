@@ -84,6 +84,9 @@ func (s *Service) CreateRequest(ctx context.Context, app string, in *client.Crea
 		return nil, bad("unknown assurance")
 	}
 	fields := len(in.SignatureFields) > 0
+	if in.SignatureFields != nil && !fields {
+		return nil, bad("signature_fields needs at least one field; leave it out to place none")
+	}
 	if in.ConsentVersion == "" {
 		in.ConsentVersion = defaultConsent(in.Assurance == client.AssuranceAppSession, fields)
 	}

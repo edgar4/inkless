@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -26,12 +27,12 @@ func runBlobs(sub string, args []string, stdout, stderr io.Writer) (err error) {
 		return usageError("-older-than must be at least 1h")
 	}
 	ctx := context.Background()
-	st, err := openStore(ctx)
+	db, blobs := gcStores()
+	st, err := storage.Open(ctx, db)
 	if err != nil {
-		return err
+		return fmt.Errorf("open store: %w", err)
 	}
 	defer func() { err = closeStore(st, err) }()
-	_, blobs := storeURLs()
 	bs, err := blob.Open(ctx, blobs)
 	if err != nil {
 		return fmt.Errorf("open blob store: %w", err)
@@ -47,6 +48,16 @@ func runBlobs(sub string, args []string, stdout, stderr io.Writer) (err error) {
 	}
 	emit(stdout, "%d unreferenced blobs %s\n", n, verb)
 	return err
+}
+
+// gcStores returns the stores blobs gc works on. Deleting needs the database
+// that refers to the files, so the ones inkless dev created are used only as
+// a pair, when the environment names neither.
+func gcStores() (db, blobs string) {
+	if db, blobs = os.Getenv("INKLESS_DATABASE_URL"), os.Getenv("INKLESS_BLOB_URL"); db == "" && blobs == "" {
+		return storeURLs()
+	}
+	return db, blobs
 }
 
 // gcBlobs deletes objects written before before that no document or

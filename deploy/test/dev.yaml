@@ -3,6 +3,7 @@ services:
   inkless:
     image: ${INKLESS_IMAGE:-inkless:dev}
     command: [dev]
+    env_file: !reset []
     environment:
       INKLESS_PUBLIC_URL: http://localhost:18480
       INKLESS_SIGNING_KEY: ""

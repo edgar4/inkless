@@ -77,6 +77,14 @@ func TestDev(t *testing.T) {
 	if db, blobs := storeURLs(); db != c.db || blobs != c.blobs {
 		t.Fatalf("commands must find the dev database and documents: %s %s", db, blobs)
 	}
+	if db, blobs := gcStores(); db != c.db || blobs != c.blobs {
+		t.Fatalf("blobs gc must find the dev database and documents: %s %s", db, blobs)
+	}
+	t.Setenv("INKLESS_BLOB_URL", "file:elsewhere")
+	if db, _ := gcStores(); db != "" {
+		t.Fatalf("blobs gc must not check other documents against the dev database: %s", db)
+	}
+	t.Setenv("INKLESS_BLOB_URL", "")
 	t.Setenv("INKLESS_DATABASE_URL", c.db)
 	if err = os.WriteFile(env, []byte("INKLESS_API_KEY=stale\n"), 0o600); err != nil {
 		t.Fatal(err)
