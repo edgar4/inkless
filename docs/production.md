@@ -238,11 +238,11 @@ sudo install -d -m 700 -o 65532 secrets && sudo install -m 400 -o 65532 seal.key
 
 ### Start Inkless
 
-Replace the sample app addresses. Save the API key and webhook secret as soon as `apps create` prints them. You only see them once. If `chain.pem` doesn't end in its root certificate, add `-seal-ca /keys/seal-ca.pem` to `keys publish`.
+Replace the sample app addresses. Save the API key and webhook secret as soon as `apps create` prints them. You only see them once.
 
 ```bash
 docker compose run --rm inkless keys publish -list /keys/keys.json -chain /keys/chain.pem \
-  -tsa-ca /keys/tsa-ca.pem
+  -seal-ca /keys/seal-ca.pem -tsa-ca /keys/tsa-ca.pem
 docker compose run --rm inkless apps create -name "My App" -origin https://app.example.test \
   -webhook-url https://app.example.test/hooks
 docker compose up -d

@@ -187,10 +187,11 @@ func TestTimestampPasswordStaysOutOfErrors(t *testing.T) {
 		http.Error(w, strings.Repeat("unavailable ", 1000), http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
+	login := "tsa-user:tsa-secret"
 	try := func() error {
 		_, sealErr := seal.Seal(context.Background(), fixture.SyntheticPDF("Synthetic"), seal.Options{
 			Signer: pki.Seal.Key, Chain: []*x509.Certificate{pki.Seal.Cert}, At: time.Now(),
-			TSAURL: strings.Replace(srv.URL, "://", "://tsa-user:tsa-secret@", 1),
+			TSAURL: strings.Replace(srv.URL, "://", "://"+login+"@", 1),
 		})
 		return sealErr
 	}
@@ -198,8 +199,10 @@ func TestTimestampPasswordStaysOutOfErrors(t *testing.T) {
 		t.Fatalf("the authority got %q %q, err = %.500v", user, password, err)
 	}
 	srv.Close()
-	if err = try(); err == nil || strings.Contains(err.Error(), "tsa-secret") {
-		t.Fatalf("err = %v", err)
+	for _, login = range []string{login, ":tsa-secret"} {
+		if err = try(); err == nil || strings.Contains(err.Error(), "tsa-secret") {
+			t.Fatalf("%s: err = %v", login, err)
+		}
 	}
 }
 

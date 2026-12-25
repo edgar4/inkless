@@ -10,7 +10,8 @@ URL=${INKLESS_API_URL:-http://127.0.0.1:8080}
 AUTH="Authorization: Bearer $INKLESS_API_KEY"
 
 doc=$(curl -sS --fail-with-body "$URL/v1/documents" -H "$AUTH" -H "Idempotency-Key: $(uuidgen)" \
-  -H "Content-Type: application/pdf" --data-binary @"$1" | jq -r .id)
+  -H "Content-Type: application/pdf" -H "X-Expected-SHA256: $(shasum -a 256 "$1" | cut -d' ' -f1)" \
+  --data-binary @"$1" | jq -r .id)
 
 req=$(jq -n --arg doc "$doc" --arg name "$2" --arg email "$3" \
   '{document_id: $doc, invite_by_email: true, signers: [{ref: "signer-1", name: $name, email: $email}]}' |

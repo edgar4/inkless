@@ -50,7 +50,7 @@ Run Inkless on your own subdomain, such as `sign.example.com`, so the address ma
 
 ### 1. Upload the PDF
 
-Send the PDF to `POST /v1/documents` with `Content-Type: application/pdf`. To have Inkless check that it arrived intact, add its SHA-256 digest in `X-Expected-SHA256`. Inkless rejects encrypted PDFs, PDFs that already have a signature and files over the [upload limits](operations.md#built-in-limits).
+Send the PDF to `POST /v1/documents` with `Content-Type: application/pdf`. To have Inkless check that it arrived intact, add its SHA-256 digest in `X-Expected-SHA256`. Servers up to v0.5.0 require it. Inkless rejects encrypted PDFs, PDFs that already have a signature and files over the [upload limits](operations.md#built-in-limits).
 
 For a lease with an appendix, send both files as `pdf` parts of a `multipart/form-data` request. Inkless combines them in the order you send them. For this upload, `X-Expected-SHA256` covers the whole encoded body. In Go, use `client.UploadDocuments`. To combine them locally, use `inkless merge`.
 
@@ -131,7 +131,7 @@ Anyone who controls a trusted session can sign without another inbox check. Inkl
 
 ## Retry a request safely
 
-Suppose your app uploads a lease and the connection drops before you get a response. Retry with the same `Idempotency-Key` to avoid doing the work twice. Use 1–255 characters. Inkless remembers the key for 24 hours. The verification endpoint saves nothing and needs no key.
+Suppose your app uploads a lease and the connection drops before you get a response. Retry with the same `Idempotency-Key` to avoid doing the work twice. Use 1–255 characters. Inkless remembers the key for 24 hours. The verification endpoint saves nothing and needs no key, except on servers up to v0.5.0.
 
 | What happened | What to do |
 | --- | --- |
