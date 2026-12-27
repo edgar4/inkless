@@ -1,3 +1,8 @@
+---
+title: "How Inkless chooses a signing key provider"
+description: "Design decision 0011: a key URL selects AWS KMS, OpenBao or Vault Transit, or a key file as the signing key provider. All use ECDSA P-256."
+---
+
 # How Inkless chooses a signing key provider
 
 Decision 0011 · Accepted 2026-11-30

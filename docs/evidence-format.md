@@ -1,3 +1,8 @@
+---
+title: "Evidence package format"
+description: "What evidence.zip contains: the original and finished PDF, the hash-chained signing record with its signature and timestamp, and the signed key list."
+---
+
 # Inside the evidence package
 
 Open `evidence.zip` to see the original PDF, the finished copy and the record of each signing decision. To check a package without writing code, follow the [verification guide](verification.md).

@@ -1,3 +1,8 @@
+---
+title: "Why Inkless uses environment variables"
+description: "Design decision 0010: environment variables configure Inkless, with one command for development and another for production."
+---
+
 # Why Inkless uses environment variables
 
 Decision 0010 · Accepted 2026-11-28

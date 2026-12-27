@@ -1,3 +1,8 @@
+---
+title: "Verify a signed PDF offline"
+description: "Check a signed PDF or evidence package with inkless verify, without a network connection. See which keys and certificates you need and what each check means."
+---
+
 # Check a signed document offline
 
 If you have `evidence.zip`, start there. It includes the PDF and the signing history. If you have [only the PDF](#pdf-alone), you can still check its seal.

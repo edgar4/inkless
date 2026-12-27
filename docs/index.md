@@ -1,8 +1,13 @@
-# Get started with Inkless
+---
+title: "Open-source, self-hosted e-signatures"
+description: "Inkless is an open-source e-signature server you host yourself. Add PDF signing to your app with your own branding and verify signed documents offline."
+---
 
-Let people sign PDFs from your app and keep the files on your own server. The signing pages carry your logo, colors and fonts. Anyone with the right verification files can check a signed document later, even if your server is offline.
+# Open-source e-signatures for your app
 
-![A tenant signing a lease on a page branded for Harbor & Pine Lettings](assets/screenshots/signing-page.png)
+Inkless is an open-source e-signature server that you host yourself. Let people sign PDFs from your app and keep the files on your own server. The signing pages carry your logo, colors and fonts. Anyone with the right verification files can check a signed document later, even if your server is offline.
+
+![A tenant signing a lease on a page branded for Harbor & Pine Lettings](assets/screenshots/signing-page.webp)
 
 ## Where to start
 
@@ -16,5 +21,7 @@ Let people sign PDFs from your app and keep the files on your own server. The si
 | Check a file someone sent me | [Verify a PDF or ZIP](verification.md) |
 | Update an existing installation | [Read the upgrade notes](integration.md#contract-changes) |
 | Understand the code | [Follow a request](architecture.md) |
+| Know what Inkless can and can't do | [Read the common questions](faq.md) |
+| Choose between e-signature tools | [Compare Inkless with other tools](compare.md) |
 
 [See the signing flow diagram](architecture.md#how-the-parts-fit-together)

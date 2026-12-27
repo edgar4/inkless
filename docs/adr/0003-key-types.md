@@ -1,3 +1,8 @@
+---
+title: "Why the first design used two signing keys"
+description: "Design decision 0003 (historical): the first design sealed PDFs with an RSA key and signed evidence with a P-256 key. Decision 0008 replaced it."
+---
+
 # Why the first design used two signing keys
 
 Decision 0003 · Accepted 2026-11-28

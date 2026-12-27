@@ -1,3 +1,8 @@
+---
+title: "Architecture"
+description: "How Inkless handles a signing request: how the parts fit together, the Go packages, their dependency rules, concurrent updates, errors and logging."
+---
+
 # How Inkless works
 
 ## How the parts fit together

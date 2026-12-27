@@ -1,3 +1,8 @@
+---
+title: "Threat model: what a signed PDF proves"
+description: "What Inkless guarantees about a signed document, who verifies the signer, how it handles common attacks and which risks remain."
+---
+
 # What you can trust
 
 A signed lease raises two questions. Has anyone changed the file? What did each person agree to? Inkless checks the files and shows what the signing service recorded. It can't tell who was sitting at the keyboard or decide whether an agreement is legally binding.

@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+
+{% block extrahead %}
+  {% if page %}
+    {% set title = page.meta.title or page.title %}
+    {% set description = page.meta.description or config.site_description %}
+    {% set home = page.canonical_url == config.site_url %}
+    <meta property="og:type" content="{{ 'website' if home else 'article' }}">
+    <meta property="og:site_name" content="{{ config.site_name }}">
+    <meta property="og:title" content="{{ title }}">
+    <meta property="og:description" content="{{ description }}">
+    <meta property="og:url" content="{{ page.canonical_url }}">
+    <meta property="og:image" content="{{ config.site_url }}assets/social-card.jpg">
+    <meta name="twitter:card" content="summary_large_image">
+    {% if home %}
+      {% set graph = [{
+        "@type": "SoftwareApplication",
+        "name": config.site_name,
+        "description": description,
+        "url": config.site_url,
+        "applicationCategory": "BusinessApplication",
+        "operatingSystem": "Linux, macOS, Windows",
+        "license": "https://www.apache.org/licenses/LICENSE-2.0",
+        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+        "sameAs": [config.repo_url, "https://pkg.go.dev/github.com/edgar4/inkless", "https://www.npmjs.com/package/inkless-client"]
+      }] %}
+    {% else %}
+      {% set article = {
+        "@type": "TechArticle",
+        "headline": title,
+        "description": description,
+        "url": page.canonical_url,
+        "isPartOf": {"@type": "WebSite", "name": config.site_name, "url": config.site_url}
+      } %}
+      {% if page.meta.git_revision_date_localized_raw_iso_date %}
+        {% set _ = article.update({"dateModified": page.meta.git_revision_date_localized_raw_iso_date}) %}
+      {% endif %}
+      {% set graph = [article, {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          {"@type": "ListItem", "position": 1, "name": config.site_name, "item": config.site_url},
+          {"@type": "ListItem", "position": 2, "name": page.title}
+        ]
+      }] %}
+    {% endif %}
+    {% if page.meta.faq %}
+      {% set _ = graph.append({"@type": "FAQPage", "mainEntity": page.meta.faq}) %}
+    {% endif %}
+    <script type="application/ld+json">{{ {"@context": "https://schema.org", "@graph": graph} | tojson }}</script>
+  {% endif %}
+{% endblock %}

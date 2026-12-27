@@ -1,3 +1,8 @@
+---
+title: "How Inkless signs a PDF and checks the result"
+description: "Design decision 0001: Inkless appends the signing summary and seal to the PDF in one update and checks the seal with its own verifier."
+---
+
 # How Inkless signs a PDF and checks the result
 
 Decision 0001 · Accepted 2026-11-28

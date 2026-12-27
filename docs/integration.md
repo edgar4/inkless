@@ -1,8 +1,13 @@
+---
+title: "Add PDF signing to your app"
+description: "Use the Inkless e-signature API to upload a PDF, name the signers, brand the signing pages, place signatures and receive webhooks when the files are ready."
+---
+
 # Connect your app to Inkless
 
-Your app decides who can sign and sends them to Inkless. Inkless shows the PDF, records each person's decision and tells your app when the files are ready.
+Add electronic signatures to your app with the Inkless API. Your app decides who can sign and sends them to Inkless. Inkless shows the PDF, records each person's decision and tells your app when the files are ready.
 
-Start with the [quick start](quickstart.md) or follow along with the [Go example](https://github.com/edgar4/inkless/blob/main/examples/client/main.go). For the exact fields and responses, see the [API reference](https://github.com/edgar4/inkless/blob/main/api/openapi.yaml).
+Start with the [quick start](quickstart.md) or follow along with the [Go example](https://github.com/edgar4/inkless/blob/main/examples/client/main.go). For the exact fields and responses, see the [API reference](api.md).
 
 ## Setup
 
@@ -27,7 +32,7 @@ inkless apps update -logo logo.svg -color "#2d6a4f" -background "#f3f1ea" -text 
   -font "Source Sans 3, Helvetica Neue" -radius 4 APP_ID
 ```
 
-![The same signing step with the default look, a light brand and a dark brand](assets/screenshots/themes.png)
+![The same signing step with the default look, a light brand and a dark brand](assets/screenshots/themes.webp)
 
 | Flag | Sets | Default |
 | --- | --- | --- |
