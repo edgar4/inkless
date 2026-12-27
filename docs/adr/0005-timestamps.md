@@ -1,3 +1,8 @@
+---
+title: "How Inkless checks an RFC 3161 timestamp"
+description: "Design decision 0005: Inkless requests RFC 3161 timestamps with a nonce and checks the token, digest and certificate against a trusted timestamp authority."
+---
+
 # How Inkless checks a timestamp
 
 Decision 0005 · Accepted 2026-11-28

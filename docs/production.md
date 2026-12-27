@@ -1,6 +1,11 @@
+---
+title: "Self-host Inkless in production"
+description: "Set up a self-hosted e-signature server: choose a signing key, seal certificate and timestamp authority, then configure HTTPS, email, the database and storage."
+---
+
 # Set up a production server
 
-This guide takes you from choosing a signing key to checking your first signed PDF. The [deployment templates](#7-run) run Inkless and Caddy on one host, with SQLite or PostgreSQL. Caddy handles HTTPS.
+This guide shows you how to self-host Inkless, from choosing a signing key to checking your first signed PDF. The [deployment templates](#7-run) run Inkless and Caddy on one host, with SQLite or PostgreSQL. Caddy handles HTTPS.
 
 If you just want to try signing a document, follow the [quick start](quickstart.md). If your server already runs, see [settings and maintenance](operations.md).
 

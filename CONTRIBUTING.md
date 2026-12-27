@@ -13,7 +13,7 @@ Use made-up data everywhere, including tests and issue reports. Use `example.tes
 | The API, events or command line | [The API reference](api/openapi.yaml) and [upgrade notes](docs/integration.md#contract-changes). Explain why the behavior changed. |
 | The evidence format | Give it a new version and [record the decision](docs/adr). The package in `testdata/fixture/` must still verify. |
 | Packages or imports between them | Add the [allowed dependencies](docs/architecture.md#dependency-rules) in `internal/arch`. |
-| Documentation | Edit the Markdown in `docs/` and add new pages to `mkdocs.yml`. |
+| Documentation | Edit the Markdown in `docs/`. Give each new page a `title` and `description`, and add it to `nav` and the `llmstxt` sections in `mkdocs.yml`. |
 
 Prefer small changes and the Go standard library. Explain unusual decisions only when the code can't express them. Keep `go.mod` free of `replace` directives so `go install github.com/edgar4/inkless/cmd/inkless@version` works.
 
@@ -42,7 +42,7 @@ Changes in `internal/seal/` must pass `make dss`. This runs EU DSS in Docker and
 From the repository root, activate a Python virtual environment and run the following commands.
 
 ```bash
-pip install mkdocs-material==9.8.3 mkdocs==1.6.1
+pip install mkdocs-material==9.8.3 mkdocs==1.6.1 mkdocs-git-revision-date-localized-plugin==1.8.0 mkdocs-llmstxt==0.5.1 neoteroi-mkdocs==1.2.0
 mkdocs serve
 ```
 

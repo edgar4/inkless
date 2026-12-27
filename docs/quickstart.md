@@ -1,3 +1,8 @@
+---
+title: "Quick start: sign a PDF in five minutes"
+description: "Install Inkless with Go or Docker, sign a sample lease, send your own PDF and start a signing session from your app. There's nothing to configure."
+---
+
 # Quick start
 
 Get a document signed on your own computer in five minutes. You need Go 1.27 or later, or Docker. There's nothing to configure.

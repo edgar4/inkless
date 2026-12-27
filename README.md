@@ -7,7 +7,7 @@
 
 [Documentation](https://edgar4.github.io/inkless/) · [Quick start](#quick-start) · [Signing flow diagram](docs/architecture.md#how-the-parts-fit-together)
 
-![A tenant signing a lease on a Harbor & Pine Lettings page, with the company's logo, green buttons and serif font](docs/assets/screenshots/signing-page.png)
+![A tenant signing a lease on a Harbor & Pine Lettings page, with the company's logo, green buttons and serif font](docs/assets/screenshots/signing-page.webp)
 
 ## Quick start
 
@@ -31,7 +31,7 @@ The [quick start guide](docs/quickstart.md) then shows you how to send your own 
 
 The same signing step with the default look, a light brand and a dark brand:
 
-![Signing pages for three apps: the default look, a light green brand and a dark brand](docs/assets/screenshots/themes.png)
+![Signing pages for three apps: the default look, a light green brand and a dark brand](docs/assets/screenshots/themes.webp)
 
 ## How signing works
 

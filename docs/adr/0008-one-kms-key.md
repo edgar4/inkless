@@ -1,3 +1,8 @@
+---
+title: "Why one service key signs both files"
+description: "Design decision 0008: one ECDSA P-256 service key signs the evidence and seals the PDF, while the key-list root stays separate and offline."
+---
+
 # Why one service key signs both files
 
 Decision 0008 · Accepted 2026-11-28

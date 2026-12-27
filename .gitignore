@@ -7,3 +7,4 @@ inkless.db-*
 /bin/
 coverage.out
 /blobs/
+__pycache__/

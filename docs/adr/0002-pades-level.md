@@ -1,3 +1,8 @@
+---
+title: "PAdES baseline B-T and separate timestamps"
+description: "Design decision 0002: the PDF seal uses PAdES baseline B-T, and the signing record has its own RFC 3161 timestamp."
+---
+
 # Why the PDF and evidence have separate timestamps
 
 Decision 0002 · Accepted 2026-11-28

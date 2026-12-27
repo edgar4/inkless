@@ -1,3 +1,8 @@
+---
+title: "Why the signing page opens the full PDF"
+description: "Design decision 0006: the signing page uses the browser's PDF viewer, single-use links and short sessions, and the default flow works without JavaScript."
+---
+
 # Why the signing page opens the full PDF
 
 Decision 0006 · Accepted 2026-11-28

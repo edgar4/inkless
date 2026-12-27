@@ -1,3 +1,8 @@
+---
+title: "How a verifier knows which keys to trust"
+description: "Design decision 0004: evidence is canonical JSON with a detached JWS, and a key list signed by an offline root tells verifiers which keys to trust."
+---
+
 # How a verifier knows which keys to trust
 
 Decision 0004 · Accepted 2026-11-28

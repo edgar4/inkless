@@ -1,3 +1,8 @@
+---
+title: "Server settings, backups and maintenance"
+description: "Look up every Inkless server setting and built-in limit, run the Docker image, choose a database, back up and restore, and decide what to keep."
+---
+
 # Configure and maintain Inkless
 
 For a first installation, follow [production setup](production.md). For an existing server, use this page to look up settings, [check limits](#built-in-limits), [back up and restore](#back-up-and-restore) or [plan what to keep](#retention).

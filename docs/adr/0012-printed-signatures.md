@@ -1,3 +1,8 @@
+---
+title: "Why signers can draw a signature"
+description: "Design decision 0012: signers can draw a signature. Inkless saves it as coordinates in the signed event and draws it on the summary page."
+---
+
 # Why signers can draw a signature
 
 Decision 0012 · Accepted 2026-12-12

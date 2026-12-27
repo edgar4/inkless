@@ -1,3 +1,8 @@
+---
+title: "Why Inkless starts with SQLite"
+description: "Design decision 0009: Inkless defaults to SQLite and supports PostgreSQL and MySQL through storage drivers that run the same test suite."
+---
+
 # Why Inkless starts with SQLite
 
 Decision 0009 · Accepted 2026-11-28

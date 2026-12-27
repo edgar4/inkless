@@ -1,3 +1,8 @@
+---
+title: "Manage and rotate signing keys"
+description: "Keep signing keys in OpenBao, Vault, AWS KMS or a key file, publish the trusted key list, replace a key and respond if one may have leaked."
+---
+
 # Manage signing keys
 
 For a new server, follow the [production setup](production.md). If a key might have leaked, go straight to [compromise](#compromise). For a planned replacement, see [rotation](#rotation).

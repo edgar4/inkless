@@ -1,3 +1,8 @@
+---
+title: "How the PDF seal meets PAdES baseline B-T"
+description: "Design decision 0007: how Inkless creates an ETSI.CAdES.detached seal with a signature timestamp, and how the EU DSS validator confirms PAdES baseline B-T."
+---
+
 # How the PDF seal meets PAdES baseline B-T
 
 Decision 0007 · Accepted 2026-11-28

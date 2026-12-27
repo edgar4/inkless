@@ -2,10 +2,10 @@ name: Documentation
 
 on:
   pull_request:
-    paths: [docs/**, mkdocs.yml, .github/workflows/pages.yml]
+    paths: [docs/**, overrides/**, api/openapi.yaml, mkdocs.yml, .github/workflows/pages.yml]
   push:
     branches: [main]
-    paths: [docs/**, mkdocs.yml, .github/workflows/pages.yml]
+    paths: [docs/**, overrides/**, api/openapi.yaml, mkdocs.yml, .github/workflows/pages.yml]
   workflow_dispatch:
 
 permissions:
@@ -16,10 +16,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.13'
-      - run: pip install mkdocs-material==9.8.3 mkdocs==1.6.1
+      - run: pip install mkdocs-material==9.8.3 mkdocs==1.6.1 mkdocs-git-revision-date-localized-plugin==1.8.0 mkdocs-llmstxt==0.5.1 neoteroi-mkdocs==1.2.0
       - run: mkdocs build --strict
       - if: github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
